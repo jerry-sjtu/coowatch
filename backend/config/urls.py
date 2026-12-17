@@ -45,6 +45,7 @@ class AuditLog(ModelAdmin):
 admin = PilotAdmin()
 admin.register(Audit, AuditLog)
 api = [
+    path("", include("apps.studio.urls")),
     path("me", auth.me),
     path("logout", auth.signout),
     path("projects/<uuid:id>", releases.workspace),

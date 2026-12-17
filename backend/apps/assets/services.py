@@ -19,13 +19,21 @@ logger = logging.getLogger(__name__)
 
 
 def verify(kind, data):
-    if kind == "photo":
+    if kind in ("photo", "artwork", "preview"):
         try:
             with Image.open(io.BytesIO(data), formats=["JPEG", "PNG"]) as image:
                 if image.width * image.height > 24000000 or getattr(
                     image, "is_animated", False
                 ):
                     raise ValueError
+                if kind != "photo":
+                    clean = ImageOps.exif_transpose(image).convert("RGBA")
+                    clean.info.clear()
+                    result = io.BytesIO()
+                    clean.save(result, "PNG")
+                    if result.tell() > MAX_SIZE:
+                        raise ValueError
+                    return result.getvalue()
                 image = ImageOps.exif_transpose(image).convert("RGB")
                 image.thumbnail((3000, 3000))
                 image.info.clear()

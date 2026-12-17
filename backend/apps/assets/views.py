@@ -20,12 +20,15 @@ from .services import MAX_SIZE
 
 class Upload(s.Serializer):
     project = s.UUIDField()
-    kind = s.ChoiceField(choices=("apple", "huawei", "photo"))
+    kind = s.ChoiceField(choices=("apple", "huawei", "photo", "artwork"))
     size = s.IntegerField(min_value=1, max_value=MAX_SIZE)
 
 
 def platform_check(kind):
-    if kind != "photo" and kind not in settings.PILOT_ENABLED:
+    if (
+        kind not in ("photo", "artwork", "preview")
+        and kind not in settings.PILOT_ENABLED
+    ):
         raise PermissionDenied("该平台试点已暂停")
 
 
@@ -124,9 +127,11 @@ def download(request, id):
         "apple": ("application/vnd.apple.watchface", "watchface"),
         "huawei": ("application/octet-stream", "hwt"),
         "photo": ("image/jpeg", "jpg"),
+        "artwork": ("image/png", "png"),
+        "preview": ("image/png", "png"),
     }[asset.kind]
     response = HttpResponse(data, content_type=mime)
-    if asset.kind != "photo":
+    if asset.kind not in ("photo", "artwork", "preview"):
         response["Content-Disposition"] = (
             f'attachment; filename="{asset.public_id}.{ext}"'
         )

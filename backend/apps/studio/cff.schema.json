@@ -1,0 +1,25 @@
+{
+ "$schema":"http://json-schema.org/draft-07/schema#",
+ "type":"object","additionalProperties":false,
+ "required":["schemaVersion","profileVersion","target","layers"],
+ "properties":{
+ "schemaVersion":{"const":1},"profileVersion":{"const":1},
+ "target":{"enum":["huawei-round-pilot","apple-photos-pilot"]},
+ "theme":{"enum":["tide","dusk","jade","ember","ink"]},
+ "layers":{"type":"array","maxItems":12,"items":{"$ref":"#/definitions/layer"}}},
+ "definitions":{
+ "layer":{
+ "type":"object","required":["id","type","anchor"],"additionalProperties":false,
+ "properties":{
+ "id":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"},
+ "type":{"enum":["time","date","image"]},
+ "anchor":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}},
+ "locked":{"type":"boolean"},"size":{"type":"number","minimum":0.03,"maximum":2},
+ "asset":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+ "fit":{"const":"cover"},"crop":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":0,"maximum":1}},
+ "color":{"type":"string","pattern":"^#[a-fA-F0-9]{6}$"},"font":{"enum":["round","square"]},"format":{"enum":["HH:mm","dd"]}},
+ "oneOf":[
+ {"properties":{"type":{"const":"image"}},"required":["asset","fit","crop"]},
+ {"properties":{"type":{"const":"time"},"format":{"const":"HH:mm"}},"required":["format","color"]},
+ {"properties":{"type":{"const":"date"},"format":{"const":"dd"}},"required":["format","color"]}]
+ }}}

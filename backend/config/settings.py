@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "apps.projects",
     "apps.assets",
     "apps.releases",
+    "apps.studio",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -138,3 +139,9 @@ LOGGING = {
     },
 }
 ACCOUNT_EMAIL_VERIFICATION = "none"
+IMAGE_GATEWAY = env("IMAGE_GATEWAY", "")
+IMAGE_API_KEY = env("IMAGE_API_KEY", "")
+IMAGE_MODEL = (
+    env("IMAGE_MODEL", "coowatch-pilot") if IMAGE_GATEWAY else "local-tides-v1"
+)
+IMAGE_DAILY_LIMIT = int(env("IMAGE_DAILY_LIMIT", "20"))

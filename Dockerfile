@@ -3,6 +3,7 @@ WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+COPY backend/apps/studio/*.json /backend/apps/studio/
 RUN npm run build
 
 FROM python:3.12-slim

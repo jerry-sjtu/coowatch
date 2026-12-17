@@ -94,7 +94,7 @@ def workspace(request, id):
         .prefetch_related(
             "tests__author", "tests__photo", "trials__author", "trials__evidence"
         )
-        .order_by("-created")
+        .order_by("-id")
     )
     rows = []
     for r in releases:
@@ -104,13 +104,14 @@ def workspace(request, id):
                     r, "platform name version publisher region base dependencies"
                 ),
                 artifact=r.artifact.public_id,
+                author_id=r.author.public_id,
                 digest=r.artifact.digest,
                 tests=[
                     dict(
                         **summary(t, "device watch_os phone_os result notes tested_at"),
                         photo=t.photo.public_id,
                     )
-                    for t in r.tests.all()
+                    for t in sorted(r.tests.all(), key=lambda test: test.pk)
                 ],
                 trials=[
                     dict(
@@ -141,9 +142,14 @@ def register(request):
             ).exists()
         ):
             raise Conflict("该终包或版本号已登记")
-        return Release.objects.create(
+        from apps.studio.signing import evidence_changed
+
+        item = Release.objects.create(
             project=project, artifact=asset, author=request.user, **data
         )
+
+        evidence_changed(item)
+        return item
 
     release = write_once(request, Release, create)
     return Response({"id": release.public_id, "digest": release.artifact.digest}, 201)
@@ -165,7 +171,12 @@ def record(request, id, trial=False):
     def create():
         field = "evidence" if trial else "photo"
         data[field] = ready(release.project, data[field], "photo")
-        return model.objects.create(release=release, author=request.user, **data)
+        item = model.objects.create(release=release, author=request.user, **data)
+        if not trial:
+            from apps.studio.signing import evidence_changed
+
+            evidence_changed(release)
+        return item
 
     result = write_once(request, model, create)
     return Response({"id": result.public_id, "digest": release.artifact.digest}, 201)

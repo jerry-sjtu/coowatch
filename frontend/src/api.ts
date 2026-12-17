@@ -4,6 +4,7 @@ export type Session = {
   csrf: string;
   providers: string[];
   user: null | {
+    id: string;
     name: string;
     staff: boolean;
     identities: string[];
@@ -32,6 +33,7 @@ interface Trial extends Entry {
   evidence: string;
 }
 export interface Release extends Entry {
+  author_id: string;
   platform: Platform;
   name: string;
   version: string;
@@ -53,17 +55,25 @@ let csrf = "";
 export async function api<T>(
   path: string,
   data?: object,
-  key = crypto.randomUUID(),
+  key: string = crypto.randomUUID(),
+  etag?: number,
+  method = "POST",
 ): Promise<T> {
   const r = await fetch(
     "/api/v1/" + path,
     data
       ? {
-          method: "POST",
+          method,
           headers: {
             "Content-Type": "application/json",
             "X-CSRFToken": csrf,
             "Idempotency-Key": key,
+            ...(etag
+              ? {
+                  "If-Match":
+                    String.fromCharCode(34) + etag + String.fromCharCode(34),
+                }
+              : {}),
           },
           body: JSON.stringify(data),
         }
@@ -72,8 +82,12 @@ export async function api<T>(
   const payload = await r.json().catch(() => null);
   if (!r.ok || !payload) {
     const detail = payload?.details;
-    throw new Error(
-      detail && !detail.detail && Object.keys(detail).length
+    throw new ApiError(
+      r.status,
+      detail &&
+        !detail.current_head &&
+        !detail.detail &&
+        Object.keys(detail).length
         ? Object.values(detail).flat().join(" ")
         : payload?.message || "请求失败，请刷新后重试",
     );
@@ -117,4 +131,13 @@ export async function upload(
         : "校验超时，请确认后台任务运行正常",
     );
   return a.id;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }

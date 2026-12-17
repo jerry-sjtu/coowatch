@@ -78,6 +78,7 @@ class Browser(StaticLiveServerTestCase):
                 ]
             )
             page.reload()
+            page.get_by_role("button", name="终包与实测").click()
             page.get_by_text("尚未登记终包").wait_for()
             capture("studio")
 

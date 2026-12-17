@@ -1,0 +1,133 @@
+import hashlib
+import json
+from pathlib import Path
+
+from jsonschema import Draft7Validator
+from rest_framework.exceptions import ValidationError
+
+from apps.assets.models import Asset
+
+ROOT = Path(__file__).parent
+SCHEMA = Draft7Validator(json.loads((ROOT / "cff.schema.json").read_text()))
+GEOMETRY = json.loads((ROOT / "geometry.json").read_text())
+
+
+def canonical(data):
+    return json.dumps(
+        data, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def uid(obj):
+    return str(obj.public_id) if obj else None
+
+
+def template(platform):
+    layers = (
+        [GEOMETRY["appleClock"]]
+        if platform == "apple"
+        else [
+            {
+                "id": "clock",
+                "type": "time",
+                "anchor": [0.5, 0.34],
+                "size": 0.17,
+                "color": "#FFFFFF",
+                "format": "HH:mm",
+            },
+            {
+                "id": "day",
+                "type": "date",
+                "anchor": [0.5, 0.53],
+                "size": 0.07,
+                "color": "#FFFFFF",
+                "format": "dd",
+            },
+        ]
+    )
+    return {
+        "schemaVersion": 1,
+        "profileVersion": 1,
+        "target": GEOMETRY[platform]["target"],
+        "theme": "tide",
+        "layers": layers,
+    }
+
+
+def artwork(project):
+    return Asset.objects.filter(project=project, state="ready", kind="artwork")
+
+
+def validate_design(variant, cff):
+    if (
+        not SCHEMA.is_valid(cff)
+        or cff["target"] != GEOMETRY[variant.platform]["target"]
+    ):
+        raise ValidationError("CFF 结构、设备或版本不匹配")
+    layers = cff["layers"]
+    if len({l["id"] for l in layers}) != len(layers):
+        raise ValidationError("图层标识重复")
+    text = [l for l in layers if l["type"] != "image"]
+    if variant.platform == "apple" and (
+        text != [GEOMETRY["appleClock"]] or layers[-1] != text[0]
+    ):
+        raise ValidationError("Apple 系统时间只读，必须位于顶层")
+    assets = {}
+    for layer in layers:
+        if layer["type"] == "image":
+            if {"color", "font", "format"} & layer.keys():
+                raise ValidationError("图片不能绑定文字属性")
+            x, y, w, h = layer["crop"]
+            if min(w, h) < 0.01 or x + w > 1.000001 or y + h > 1.000001:
+                raise ValidationError("裁切范围超出原图")
+            assets[layer["id"]] = layer["asset"]
+        elif {"asset", "crop", "fit"} & layer.keys() or layer.get("size", 0.1) > 0.4:
+            raise ValidationError("文字属性不支持")
+    items = {
+        uid(a): a
+        for a in artwork(variant.project).filter(public_id__in=assets.values())
+    }
+    if set(assets.values()) - items.keys():
+        raise ValidationError("素材不可用或不属于此项目")
+    return {layer: items[key] for layer, key in assets.items()}
+
+
+def merge(base, head, proposed, choices):
+    conflicts = []
+
+    def choose(key, b, h, p):
+        if p == b or p == h:
+            return h
+        if h == b:
+            return p
+        if choices.get(key) not in ("main", "proposal"):
+            conflicts.append(key)
+        return p if choices.get(key) == "proposal" else h
+
+    maps = [{l["id"]: l for l in c["layers"]} for c in (base, head, proposed)]
+    ids = list(dict.fromkeys(k for m in maps for k in m))
+    selected = {k: choose(k, *(m.get(k) for m in maps)) for k in ids}
+    order = choose("$order", *(list(m) for m in maps))
+    # Place additions from the other branch before their next surviving neighbour.
+    for m in maps[1:]:
+        keys = list(m)
+        for i, k in enumerate(keys):
+            if k not in order and selected[k]:
+                order.insert(
+                    next(
+                        (order.index(n) for n in keys[i + 1 :] if n in order),
+                        len(order),
+                    ),
+                    k,
+                )
+    return {
+        **head,
+        "theme": choose(
+            "$theme", *(c.get("theme", "tide") for c in (base, head, proposed))
+        ),
+        "layers": [selected[k] for k in order if selected[k]],
+    }, conflicts
