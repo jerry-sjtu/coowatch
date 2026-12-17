@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+*.sqlite3
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+node_modules/
+dist/
+staticfiles/
+private/
+.DS_Store
