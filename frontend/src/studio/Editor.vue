@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import {
   api,
   ApiError,
@@ -9,6 +9,8 @@ import {
 } from "../api";
 import {
   type Draft,
+  type Studio,
+  type Thread,
   type Design,
   type Version,
   type Layer,
@@ -66,20 +68,28 @@ const selected = ref(""),
 const layer = computed(() =>
   draft.value?.cff.layers.find((l) => l.id === active.value),
 );
-const head = computed(() =>
-  data.value?.history.find((r) => r.id === data.value?.head),
-);
+const head = computed(() => data.value?.current ?? undefined);
 const target = computed(
   () => data.value?.history.find((r) => r.id === selected.value) ?? head.value,
 );
 const proposal = computed(() =>
   data.value?.proposals.find((p) => p.revision === target.value?.id),
 );
-const base = computed(() =>
-  data.value?.history.find((r) => r.id === target.value?.parent),
-);
+const base = computed(() => proposal.value?.base);
+function restricted(l?: Layer) {
+  return !!(
+    l?.asset &&
+    (data.value?.restricted.includes(l.asset) ||
+      data.value?.assets.some(
+        (a) => a.id === l.asset && a.license?.remix === false,
+      ))
+  );
+}
 const muted = computed(
-  () => layer.value?.locked || (apple && active.value === "clock"),
+  () =>
+    restricted(layer.value) ||
+    layer.value?.locked ||
+    (apple && active.value === "clock"),
 );
 const stack = ref<Pick<Draft, "cff" | "base" | "source">[]>([]);
 let lastChange = 0;
@@ -126,7 +136,8 @@ function value(e: Event) {
 }
 function move(id: string, p: number[]) {
   const item = draft.value?.cff.layers.find((l) => l.id === id);
-  if (item && !item.locked) edit(() => (item.anchor = p), true);
+  if (item && !item.locked && !restricted(item))
+    edit(() => (item.anchor = p), true);
 }
 function update(key: keyof Layer, val: unknown) {
   const l = layer.value;
@@ -178,6 +189,10 @@ function restore(r: Version) {
 }
 function copyOther() {
   const other = data.value!.other!;
+  if (other.cff.layers.some(restricted)) {
+    error.value = "背景含禁改编素材，不能跨平台复用";
+    return;
+  }
   const lost = other.cff.layers
     .filter((l) => l.type !== "image")
     .map(layerName);
@@ -230,6 +245,57 @@ function submit(asProposal: boolean) {
     }
   });
 }
+async function more(kind: "history" | "assets") {
+  const d = data.value!;
+  const path =
+    "projects/" +
+    props.project.id +
+    "/studio/" +
+    props.platform +
+    "/" +
+    kind +
+    "?before=";
+  if (kind === "history") {
+    const page = await api<
+      Pick<Studio, "history" | "proposals" | "next_history" | "head">
+    >(path + d.next_history);
+    if (page.head !== d.head) {
+      await refresh();
+      throw new Error("主线已更新，请重新选择版本");
+    }
+    d.history.push(...page.history);
+    d.proposals.push(...page.proposals);
+    d.next_history = page.next_history;
+  } else {
+    const page = await api<Pick<Studio, "assets" | "next_assets">>(
+      path + d.next_assets,
+    );
+    d.assets.push(...page.assets);
+    d.next_assets = page.next_assets;
+  }
+}
+const thread = ref<Thread>({ comments: [], next_comments: null });
+let request = 0;
+async function comments(append = false) {
+  const id = target.value?.id;
+  const serial = ++request;
+  if (!append) thread.value = { comments: [], next_comments: null };
+  if (!id || tab.value !== "版本与协作") return;
+  try {
+    const page = await api<Thread>(
+      "revisions/" +
+        id +
+        "/comments/page" +
+        (append ? "?before=" + thread.value.next_comments : ""),
+    );
+    if (serial !== request) return;
+    thread.value.comments.push(...page.comments);
+    thread.value.next_comments = page.next_comments;
+  } catch (e) {
+    if (serial === request) error.value = (e as Error).message;
+  }
+}
+watch([tab, target], () => comments());
 function selectVersion(r: Version) {
   selected.value = r.id;
   choices.value = {};
@@ -240,6 +306,12 @@ async function decision(path: string, body = {}) {
   await run(async () => {
     const before = head.value;
     await api(path, body);
+    if (path.includes("comments/") || path.endsWith("/comments")) {
+      await comments();
+      feedback.value = "";
+      notice.value = "操作已完成";
+      return;
+    }
     await refresh();
     if (before?.id !== head.value?.id && head.value) {
       if (
@@ -307,8 +379,7 @@ function diff(before?: Design, after?: Design) {
           :aria-pressed="tab === t"
           @click="tab = t"
         >
-          {{ t }}</button
-        ><button @click="emit('packages')">终包与实测</button>
+          {{ t }}</button><button @click="emit('packages')">终包与实测</button>
       </nav>
       <div class="row">
         <small
@@ -390,6 +461,7 @@ function diff(before?: Design, after?: Design) {
             :user="user"
             :data="data"
             @refresh="run(() => refresh())"
+            @more="run(() => more('assets'))"
             @add="insert"
           />
         </aside>
@@ -451,10 +523,24 @@ function diff(before?: Design, after?: Design) {
             <div class="row">
               <h3>{{ layerName(layer) }}属性</h3>
               <button
-                :disabled="apple && layer.id === 'clock'"
+                :disabled="restricted(layer) || (apple && layer.id === 'clock')"
                 @click="update('locked', !layer.locked)"
               >
                 {{ layer.locked ? "解锁" : "锁定" }}
+              </button>
+            </div>
+            <div v-if="restricted(layer)">
+              此素材禁止改编。<button
+                @click="
+                  edit(() => {
+                    draft!.cff.layers = draft!.cff.layers.filter(
+                      (l) => l.id !== active,
+                    );
+                    active = 'clock';
+                  })
+                "
+              >
+                移除素材
               </button>
             </div>
             <fieldset :disabled="muted" class="props">
@@ -580,10 +666,14 @@ function diff(before?: Design, after?: Design) {
               }}<small>{{ r.author }} · {{ r.minutes }} 分钟</small>
             </div>
           </button>
-          <small
-            >{{ data.history.length }} 版 · 累计
-            {{ data.history.reduce((n, r) => n + r.minutes, 0) }} 分钟</small
+          <button
+            v-if="data.next_history"
+            :disabled="busy"
+            @click="run(() => more('history'))"
           >
+            更早的版本
+          </button>
+          <small>{{ data.count }} 版 · 累计 {{ data.minutes }} 分钟</small>
           <h3>项目成员</h3>
           <p v-for="m in data.members" :key="m.id">
             {{ m.name }} · {{ m.role === "owner" ? "主理人" : "搭档" }}
@@ -726,11 +816,7 @@ function diff(before?: Design, after?: Design) {
               添加评论
             </button>
           </nav>
-          <div
-            v-for="c in data.comments.filter((c) => c.revision === target?.id)"
-            :key="c.id"
-            class="remark"
-          >
+          <div v-for="c in thread.comments" :key="c.id" class="remark">
             <button
               @click="
                 pin = c.position;
@@ -748,6 +834,9 @@ function diff(before?: Design, after?: Design) {
               标记解决
             </button>
           </div>
+          <button v-if="thread.next_comments" @click="comments(true)">
+            更早的评论
+          </button>
         </article>
         <p v-else>请先保存主线版本，再邀请搭档。</p>
       </section>

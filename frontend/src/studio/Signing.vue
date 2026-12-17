@@ -103,7 +103,9 @@ function approve() {
         <button @click="emit('packages')">终包与实测</button>
       </div>
       <p v-if="!head">请先保存主线版本。</p>
-      <p v-else-if="!release">请先登记与当前主线匹配的终包。</p>
+      <p v-else-if="!release || release.revision !== head.id">
+        请先登记与当前主线匹配的终包。
+      </p>
       <template v-else>
         <p>
           {{ release.name }} · {{ release.version }} ·

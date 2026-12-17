@@ -106,6 +106,44 @@ async function reload(background = false) {
     error.value = (e as Error).message;
   }
 }
+const paging = ref(false);
+async function older(r?: Release, kind: "tests" | "trials" = "tests") {
+  const w = workspace.value,
+    p = platform.value;
+  if (!w || paging.value) return;
+  paging.value = true;
+  try {
+    if (!r) {
+      const result = await api<Workspace>(
+        "projects/" +
+          project.value!.id +
+          "?platform=" +
+          p +
+          "&before=" +
+          w.next_releases[p],
+      );
+      w.releases.push(...result.releases);
+      w.next_releases[p] = result.next_releases[p];
+    } else {
+      const key = kind === "tests" ? "next_tests" : "next_trials";
+      const result = await api<
+        | Pick<Release, "tests" | "next_tests">
+        | Pick<Release, "trials" | "next_trials">
+      >("releases/" + r.id + "/" + kind + "/page?before=" + r[key]);
+      if ("tests" in result) {
+        r.tests.unshift(...result.tests);
+        r.next_tests = result.next_tests;
+      } else {
+        r.trials.unshift(...result.trials);
+        r.next_trials = result.next_trials;
+      }
+    }
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    paging.value = false;
+  }
+}
 async function init() {
   try {
     if (auth) history.replaceState(null, "", "/");
@@ -416,11 +454,18 @@ onMounted(init);
                       : r.publisher + " · " + r.region
                   }}
                 </p>
+                <small>{{
+                  r.seq ? "绑定主线 v" + r.seq : "未绑定设计，仅作记录"
+                }}</small>
                 <code>SHA-256 &nbsp; {{ r.digest }}</code>
                 <nav v-if="enabled" class="actions">
-                  <a :href="file(r.artifact, r.platform === 'apple')">{{
-                    r.platform === "apple" ? "打开 .watchface" : "下载 .hwt"
-                  }}</a>
+                  <a
+                    v-if="project.role === 'owner'"
+                    :href="file(r.artifact, r.platform === 'apple')"
+                    >{{
+                      r.platform === "apple" ? "打开 .watchface" : "下载 .hwt"
+                    }}</a
+                  >
                   <button @click="form = { mode: 'test', release: r }">
                     记录实测
                   </button>
@@ -432,6 +477,13 @@ onMounted(init);
                   </button>
                 </nav>
                 <p v-if="!r.tests.length">等待真机实测</p>
+                <button
+                  v-if="r.next_tests"
+                  :disabled="paging"
+                  @click="older(r, 'tests')"
+                >
+                  更早的实测
+                </button>
                 <details v-for="t in r.tests" :key="t.id">
                   <summary>
                     {{ t.device }} · {{ status[t.result] }} ·
@@ -441,6 +493,13 @@ onMounted(init);
                   <p>{{ t.notes }}</p>
                   <a :href="file(t.photo)" target="_blank">查看实拍 ↗</a>
                 </details>
+                <button
+                  v-if="r.next_trials"
+                  :disabled="paging"
+                  @click="older(r, 'trials')"
+                >
+                  更早的试提交
+                </button>
                 <details v-for="t in r.trials" :key="t.id">
                   <summary>
                     华为试提交 · {{ status[t.status] }} ·
@@ -453,10 +512,18 @@ onMounted(init);
                   <a :href="file(t.evidence)" target="_blank">查看凭证 ↗</a>
                 </details>
               </article>
+              <button
+                v-if="workspace.next_releases[platform]"
+                :disabled="paging"
+                @click="older()"
+              >
+                更早的终包
+              </button>
             </div>
             <EntryForm
               v-if="form"
               v-bind="form"
+              :head="workspace.heads[platform]"
               :platform="platform"
               :project="project"
               @close="form = undefined"

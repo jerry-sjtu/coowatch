@@ -14,6 +14,8 @@ class Record(models.Model):
 
 
 class Release(Record):
+    # NULL preserves standalone pilot records, which cannot authorize signing.
+    revision = models.ForeignKey("studio.Revision", null=True, on_delete=models.PROTECT)
     project = models.ForeignKey("projects.Project", on_delete=models.PROTECT)
     platform = models.CharField(max_length=12)
     artifact = models.OneToOneField("assets.Asset", on_delete=models.PROTECT)
@@ -33,6 +35,9 @@ class Release(Record):
 
 
 class DeviceTest(Record):
+    class Meta:
+        indexes = (models.Index(fields=["release", "tested_at", "id"]),)
+
     release = models.ForeignKey(Release, related_name="tests", on_delete=models.PROTECT)
     photo = models.ForeignKey("assets.Asset", on_delete=models.PROTECT)
     device = models.CharField(max_length=100)

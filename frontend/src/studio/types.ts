@@ -91,6 +91,12 @@ export interface Studio {
   draft: Draft;
   template: Design;
   other: Version | null;
+  current: Version | null;
+  count: number;
+  minutes: number;
+  next_history: string | null;
+  next_assets: string | null;
+  restricted: string[];
   history: Version[];
   members: { id: string; name: string; role: string }[];
   links: { id: string; name: string; active: boolean; expires: string }[];
@@ -99,17 +105,7 @@ export interface Studio {
     revision: string;
     state: string;
     conflicts: string[];
-  }[];
-  comments: {
-    id: string;
-    revision: string;
-    layer: string;
-    body: string;
-    author: string;
-    user: string;
-    blocking: boolean;
-    resolved: boolean;
-    position: number[];
+    base: { seq: number; cff: Design } | null;
   }[];
   assets: {
     id: string;
@@ -130,6 +126,7 @@ export interface Studio {
   model: string;
   snapshot: Snapshot | null;
 }
+export const proxy = (id: string) => "/api/v1/assets/" + id + "/proxy";
 export const art = (id: string) => "/api/v1/assets/" + id + "/file";
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 export const themes: Record<string, string> = {
@@ -147,4 +144,19 @@ export async function waitJob(job: Job) {
     job = await api<Job>("jobs/" + job.id);
   }
   return job;
+}
+
+export interface Thread {
+  comments: {
+    id: string;
+    revision: string;
+    layer: string;
+    body: string;
+    author: string;
+    user: string;
+    blocking: boolean;
+    resolved: boolean;
+    position: number[];
+  }[];
+  next_comments: string | null;
 }

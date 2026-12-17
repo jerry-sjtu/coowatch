@@ -5,6 +5,7 @@ const props = defineProps<{
   project: Project;
   platform: Platform;
   release?: Release;
+  head?: { id: string; seq: number };
   mode: "register" | "test" | "trial";
 }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -14,13 +15,14 @@ const progress = ref(""),
 const apple = props.platform === "apple";
 const isPackage = props.mode === "register";
 const key = crypto.randomUUID();
+const binding = props.head;
 let cached: { file: File; id: string } | undefined;
 let last = "",
   requestKey = key;
 const date = new Date();
 const localTime = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
   .toISOString()
-  .slice(0, 16);
+  .slice(0, 23);
 onMounted(() => dialog.value?.showModal());
 async function save(event: Event) {
   const fd = new FormData(event.currentTarget as HTMLFormElement);
@@ -44,6 +46,7 @@ async function save(event: Event) {
         project: props.project.id,
         platform: props.platform,
         artifact: cached.id,
+        revision: binding?.id ?? null,
       });
     else {
       path += "/" + props.release!.id;
@@ -98,6 +101,13 @@ async function save(event: Event) {
       </p>
       <fieldset :disabled="!!progress">
         <template v-if="isPackage">
+          <p>
+            {{
+              binding
+                ? "将绑定主线 v" + binding.seq + "，请确认终包对应此版。"
+                : "尚无主线，本次登记仅作记录，不能用于签署。"
+            }}
+          </p>
           <label
             >表盘名称<input
               name="name"
@@ -157,6 +167,7 @@ async function save(event: Event) {
               >实测时间<input
                 name="tested_at"
                 type="datetime-local"
+                step="0.001"
                 required
                 :value="localTime"
             /></label>

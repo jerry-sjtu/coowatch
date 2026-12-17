@@ -3,7 +3,8 @@ import zipfile
 
 from django.conf import settings
 from django.db import transaction
-from django.http import HttpResponse
+from django.db.models import Sum
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from django.views.decorators.http import require_POST
@@ -12,11 +13,12 @@ from rest_framework.response import Response
 
 from apps.releases.views import allowed
 from config.api import Conflict, membership
+from config.pagination import before, cursor, page
 
-from .collaboration import link_data, owner
+from .collaboration import link_data, owner, shareable
 from .design import artwork, canonical, sha, template, uid
 from .jobs import info, quota
-from .models import Comment, Draft, Link, Proposal, Revision, Task, Variant
+from .models import Draft, Link, Proposal, Revision, Task, Variant
 from .render import png, read_asset, render, themed
 from .signing import snapshot_info
 from .versions import compare, draft_info, invalidate
@@ -58,6 +60,82 @@ def asset_data(a):
     }
 
 
+def revisions(v, token=None):
+    query = (
+        Revision.objects.filter(variant=v)
+        .select_related("author", "source", "parent")
+        .prefetch_related("contributors")
+        .order_by("-seq")
+    )
+    items, more = page(before(query, token, "seq"), 12)
+    proposals = []
+    for p in Proposal.objects.select_related("revision__parent").filter(
+        revision__in=items
+    ):
+        proposals.append(
+            {
+                "id": uid(p),
+                "revision": uid(p.revision),
+                "state": p.state,
+                "conflicts": compare(v, p, {})[1] if p.state == "open" else [],
+                "base": {"seq": p.revision.parent.seq, "cff": p.revision.parent.cff}
+                if p.revision.parent_id
+                else None,
+            }
+        )
+    return {
+        "history": [version(r) for r in items],
+        "proposals": proposals,
+        "next_history": more,
+    }
+
+
+def assets(project, token=None):
+    query = artwork(project).select_related("author", "license").order_by("-pk")
+    items, more = page(before(query, token), 16)
+    return {"assets": [asset_data(a) for a in items], "next_assets": more}
+
+
+@api_view(["GET"])
+def more(request, id, platform, section):
+    project = membership(request, id).project
+    allowed(platform)
+    if section == "assets":
+        return Response(assets(project, cursor(request)))
+    v = get_object_or_404(Variant, project=project, platform=platform)
+    return Response({"head": uid(v.head), **revisions(v, cursor(request))})
+
+
+@api_view(["GET"])
+def thread(request, id):
+    r = get_object_or_404(Revision, public_id=id)
+    membership(request, r.variant.project.public_id)
+    allowed(r.variant.platform)
+    rows, more = page(
+        before(r.comment_set.select_related("author").order_by("-pk"), cursor(request)),
+        20,
+    )
+    return Response(
+        {
+            "comments": [
+                {
+                    "id": uid(c),
+                    "revision": uid(r),
+                    "layer": c.layer,
+                    "body": c.body,
+                    "position": c.position,
+                    "blocking": c.blocking,
+                    "resolved": c.resolved,
+                    "author": c.author.first_name,
+                    "user": uid(c.author),
+                }
+                for c in rows
+            ],
+            "next_comments": more,
+        }
+    )
+
+
 @api_view(["POST"])
 @transaction.atomic
 def studio(request, id, platform):
@@ -75,48 +153,11 @@ def studio(request, id, platform):
         .exclude(pk=v.pk)
         .first()
     )
-    history = (
-        Revision.objects.filter(variant=v)
-        .select_related("author", "source", "parent")
-        .prefetch_related("contributors")
-        .order_by("-seq")
-    )
     if (
         v.current_id
         and v.head.reference_set.filter(asset__license__expires__lte=now()).exists()
     ):
         invalidate(v)
-    proposals = []
-    for p in (
-        Proposal.objects.select_related("revision__parent")
-        .filter(revision__variant=v)
-        .order_by("-pk")
-    ):
-        conflicts = compare(v, p, {})[1] if p.state == "open" else []
-        proposals.append(
-            {
-                "id": uid(p),
-                "revision": uid(p.revision),
-                "state": p.state,
-                "conflicts": conflicts,
-            }
-        )
-    comments = [
-        {
-            "id": uid(c),
-            "revision": uid(c.revision),
-            "layer": c.layer,
-            "body": c.body,
-            "position": c.position,
-            "blocking": c.blocking,
-            "resolved": c.resolved,
-            "author": c.author.first_name,
-            "user": uid(c.author),
-        }
-        for c in Comment.objects.filter(revision__variant=v)
-        .select_related("revision", "author")
-        .order_by("-pk")
-    ]
     links = (
         [
             link_data(l)
@@ -134,20 +175,32 @@ def studio(request, id, platform):
             "draft": draft_info(draft),
             "template": template(platform),
             "other": version(other.head) if other and other.head else None,
-            "history": [version(r) for r in history],
+            "current": version(v.head) if v.head else None,
+            "minutes": v.revision_set.aggregate(total=Sum("minutes"))["total"] or 0,
+            "count": v.seq,
+            **revisions(v),
             "members": [
                 {"id": uid(m.user), "name": m.user.first_name, "role": m.role}
                 for m in project.member_set.select_related("user")
             ],
             "links": links,
-            "proposals": proposals,
-            "comments": comments,
-            "assets": [
-                asset_data(a)
-                for a in artwork(project)
-                .select_related("author", "license")
-                .order_by("-pk")
-            ],
+            **assets(project),
+            "restricted": list(
+                artwork(project)
+                .filter(
+                    license__remix=False,
+                    public_id__in=[
+                        l["asset"]
+                        for doc in [
+                            draft.cff,
+                            other.head.cff if other and other.head else {},
+                        ]
+                        for l in doc.get("layers", [])
+                        if "asset" in l
+                    ],
+                )
+                .values_list("public_id", flat=True)
+            ),
             "jobs": [
                 info(t)
                 for t in Task.objects.filter(project=project, author=request.user)
@@ -173,6 +226,8 @@ def preview(request):
         expires__gt=now(),
         revision__variant__platform__in=settings.PILOT_ENABLED,
     )
+    if not shareable(link.revision):
+        raise Http404
     image, _, _ = render(link.revision)
     image.thumbnail((320, 320))
     return HttpResponse(png(image), content_type="image/png")
@@ -184,6 +239,8 @@ def export(request, id):
     member = membership(request, r.variant.project.public_id)
     owner(member)
     allowed(r.variant.platform)
+    if not shareable(r):
+        raise Conflict("请核对素材展示及改编许可")
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w") as z:
         entries = []

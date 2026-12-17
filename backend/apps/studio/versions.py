@@ -10,7 +10,7 @@ from apps.releases.views import allowed
 from config.api import Conflict, membership, validate, write_once
 
 from .collaboration import owner
-from .design import canonical, merge, sha, template, uid, validate_design
+from .design import canonical, check_usage, merge, sha, template, uid, validate_design
 from .models import Comment, Draft, Proposal, Reference, Revision, Snapshot, Variant
 
 
@@ -89,13 +89,15 @@ def save(request, id):
         if data.get("source")
         else None
     )
-    validate_design(variant, data["cff"])
+    assets = validate_design(variant, data["cff"])
+    check_usage(variant, data["cff"], assets, request.user, base, source)
     set_draft(draft, data["cff"], base, source)
     return Response(draft_info(draft), headers={"ETag": f'"{draft.etag}"'})
 
 
 def revision(variant, user, cff, parent, *, main, note, source=None, minutes=0):
     assets = validate_design(variant, cff)
+    check_usage(variant, cff, assets, user, parent, source)
     variant.seq += 1
     item = Revision.objects.create(
         variant=variant,

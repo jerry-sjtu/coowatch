@@ -214,10 +214,12 @@ class Rejected(Exception):
 
 
 @transaction.atomic
-def claim():
+def claim(kinds=None):
+    queue = Task.objects.select_for_update(skip_locked=True)
+    if kinds:
+        queue = queue.filter(kind__in=kinds)
     job = (
-        Task.objects.select_for_update(skip_locked=True)
-        .filter(state__in=["queued", "running"], due__lte=now())
+        queue.filter(state__in=["queued", "running"], due__lte=now())
         .order_by("due", "id")
         .first()
     )
@@ -267,10 +269,10 @@ def publish(job, state, result, files):
     return True
 
 
-def work():
+def work(kinds=None):
     from .signing import inspect
 
-    job = claim()
+    job = claim(kinds)
     if not job:
         return False
     files = []

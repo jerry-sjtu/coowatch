@@ -89,7 +89,9 @@ def validate_design(variant, cff):
             raise ValidationError("文字属性不支持")
     items = {
         uid(a): a
-        for a in artwork(variant.project).filter(public_id__in=assets.values())
+        for a in artwork(variant.project)
+        .select_related("license")
+        .filter(public_id__in=assets.values())
     }
     if set(assets.values()) - items.keys():
         raise ValidationError("素材不可用或不属于此项目")
@@ -131,3 +133,64 @@ def merge(base, head, proposed, choices):
         ),
         "layers": [selected[k] for k in order if selected[k]],
     }, conflicts
+
+
+def transformed(layer):
+    return (
+        layer["crop"] != [0, 0, 1, 1]
+        or layer["anchor"] != [0.5, 0.5]
+        or layer.get("size", 1) != 1
+    )
+
+
+def check_usage(variant, cff, assets, user, base, source=None):
+    """A non-remixable image may stay in place while a collaborator edits other layers."""
+    from django.utils.timezone import now
+
+    from .models import Reference
+
+    original = {l["id"]: l for l in base.cff["layers"]} if base else {}
+    for layer in cff["layers"]:
+        if layer["type"] != "image":
+            continue
+        asset = assets[layer["id"]]
+        license = getattr(asset, "license", None)
+        if license and license.expires and license.expires <= now():
+            raise ValidationError("素材许可已过期，请移除或替换")
+        if not license or license.remix:
+            continue
+        unchanged = original.get(layer["id"]) == layer
+        if not unchanged and user.pk != asset.author_id:
+            raise ValidationError("素材未获改编许可，不能插入或修改")
+        if transformed(layer):
+            raise ValidationError("禁止改编的素材不能裁切、缩放或移位")
+        if (
+            source and source.variant_id != variant.pk and not unchanged
+        ) or Reference.objects.filter(asset=asset).exclude(
+            revision__variant=variant
+        ).exists():
+            raise ValidationError("跨平台复用需要改编许可")
+
+
+def forbidden_remix(revision):
+    """Revalidate versions saved before remix checks were introduced."""
+    from .models import Reference
+
+    restricted = list(
+        revision.reference_set.filter(asset__license__remix=False).values_list(
+            "layer", "asset_id"
+        )
+    )
+    if not restricted:
+        return False
+    layers = dict(restricted)
+    return (
+        any(
+            transformed(layer)
+            for layer in revision.cff["layers"]
+            if layer["id"] in layers
+        )
+        or Reference.objects.filter(asset_id__in=layers.values())
+        .exclude(revision__variant_id=revision.variant_id)
+        .exists()
+    )

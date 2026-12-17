@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from rest_framework import serializers as s
@@ -9,11 +10,13 @@ from rest_framework.response import Response
 
 from apps.assets.models import Asset
 from config.api import Conflict, membership, validate, write_once
+from config.pagination import before, cursor, page
 
 from .models import DeviceTest, Release, Trial
 
 
 class Package(s.Serializer):
+    revision = s.UUIDField(required=False, allow_null=True)
     project = s.UUIDField()
     artifact = s.UUIDField()
     platform = s.ChoiceField(choices=("huawei", "apple"))
@@ -86,43 +89,111 @@ def summary(obj, fields):
     )
 
 
+def records(release, kind, token=None, prefetched=False):
+    if prefetched:
+        entries = getattr(release, "recent_" + kind)
+    else:
+        query = getattr(release, kind).select_related("author")
+        if kind == "tests":
+            entries = before(
+                query.select_related("photo"), token, "tested_at"
+            ).order_by("-tested_at", "-pk")
+        else:
+            entries = before(query.select_related("evidence"), token).order_by("-pk")
+    items, more = page(entries, 5)
+    if kind == "tests":
+        rows = [
+            dict(
+                **summary(t, "device watch_os phone_os result notes tested_at"),
+                photo=t.photo.public_id,
+            )
+            for t in reversed(items)
+        ]
+    else:
+        rows = [
+            dict(
+                **summary(t, "status reference qualification report_sample"),
+                evidence=t.evidence.public_id,
+            )
+            for t in reversed(items)
+        ]
+    return {kind: rows, "next_" + kind: more}
+
+
+@api_view(["GET"])
+def older(request, id, kind):
+    release = get_object_or_404(Release, public_id=id)
+    membership(request, release.project.public_id)
+    return Response(records(release, kind, cursor(request)))
+
+
 @api_view(["GET"])
 def workspace(request, id):
+    from apps.studio.models import Variant
+
     member = membership(request, id)
-    releases = (
-        member.project.release_set.select_related("artifact", "author")
-        .prefetch_related(
-            "tests__author", "tests__photo", "trials__author", "trials__evidence"
+    platforms = ("apple", "huawei")
+    token = cursor(request)
+    if token:
+        platforms = (
+            s.ChoiceField(choices=platforms).run_validation(
+                request.query_params.get("platform")
+            ),
         )
-        .order_by("-id")
-    )
     rows = []
-    for r in releases:
-        rows.append(
-            dict(
-                **summary(
-                    r, "platform name version publisher region base dependencies"
+    more = {}
+    for platform in platforms:
+        query = member.project.release_set.filter(platform=platform)
+        releases = (
+            before(query, token)
+            .select_related("artifact", "author", "revision")
+            .prefetch_related(
+                Prefetch(
+                    "tests",
+                    queryset=DeviceTest.objects.select_related(
+                        "author", "photo"
+                    ).order_by("-tested_at", "-pk")[:6],
+                    to_attr="recent_tests",
                 ),
-                artifact=r.artifact.public_id,
-                author_id=r.author.public_id,
-                digest=r.artifact.digest,
-                tests=[
-                    dict(
-                        **summary(t, "device watch_os phone_os result notes tested_at"),
-                        photo=t.photo.public_id,
-                    )
-                    for t in sorted(r.tests.all(), key=lambda test: test.pk)
-                ],
-                trials=[
-                    dict(
-                        **summary(t, "status reference qualification report_sample"),
-                        evidence=t.evidence.public_id,
-                    )
-                    for t in r.trials.all()
-                ],
+                Prefetch(
+                    "trials",
+                    queryset=Trial.objects.select_related(
+                        "author", "evidence"
+                    ).order_by("-pk")[:6],
+                    to_attr="recent_trials",
+                ),
             )
+            .order_by("-pk")
         )
-    return Response({"enabled": sorted(settings.PILOT_ENABLED), "releases": rows})
+        items, more[platform] = page(releases, 5)
+        for r in items:
+            rows.append(
+                dict(
+                    **summary(
+                        r, "platform name version publisher region base dependencies"
+                    ),
+                    revision=r.revision.public_id if r.revision_id else None,
+                    seq=r.revision.seq if r.revision_id else None,
+                    artifact=r.artifact.public_id,
+                    digest=r.artifact.digest,
+                    **records(r, "tests", prefetched=True),
+                    **records(r, "trials", prefetched=True),
+                )
+            )
+    heads = {
+        v.platform: {"id": v.head.public_id, "seq": v.head.seq}
+        for v in Variant.objects.filter(
+            project=member.project, head__isnull=False
+        ).select_related("head")
+    }
+    return Response(
+        {
+            "enabled": sorted(settings.PILOT_ENABLED),
+            "releases": rows,
+            "heads": heads,
+            "next_releases": more,
+        }
+    )
 
 
 @api_view(["POST"])
@@ -134,7 +205,26 @@ def register(request):
     allowed(data["platform"])
 
     def create():
+        from apps.studio.models import Variant
+
+        variant = (
+            Variant.objects.select_for_update()
+            .filter(project=project, platform=data["platform"])
+            .first()
+        )
+        head = variant.head if variant else None
+        if data.pop("revision", None) != (head.public_id if head else None):
+            raise Conflict("设计主线已变化，请刷新后为当前版本重新登记")
         asset = ready(project, data.pop("artifact"), data["platform"])
+        if head and (
+            asset.created < head.created
+            or project.release_set.filter(
+                platform=data["platform"], artifact__digest=asset.digest
+            )
+            .exclude(revision=head)
+            .exists()
+        ):
+            raise Conflict("请为当前设计重新制作并上传终包")
         if (
             Release.objects.filter(artifact=asset).exists()
             or project.release_set.filter(
@@ -145,7 +235,7 @@ def register(request):
         from apps.studio.signing import evidence_changed
 
         item = Release.objects.create(
-            project=project, artifact=asset, author=request.user, **data
+            project=project, artifact=asset, revision=head, author=request.user, **data
         )
 
         evidence_changed(item)
@@ -171,11 +261,23 @@ def record(request, id, trial=False):
     def create():
         field = "evidence" if trial else "photo"
         data[field] = ready(release.project, data[field], "photo")
+        if (
+            not trial
+            and release.revision_id
+            and (
+                data["photo"].created < release.revision.created
+                or DeviceTest.objects.filter(photo=data["photo"])
+                .exclude(release=release)
+                .exists()
+            )
+        ):
+            raise Conflict("请为当前终包上传独立实拍")
         item = model.objects.create(release=release, author=request.user, **data)
         if not trial:
-            from apps.studio.signing import evidence_changed
+            from apps.studio.signing import evidence, evidence_changed
 
-            evidence_changed(release)
+            if evidence(release) == item:
+                evidence_changed(release)
         return item
 
     result = write_once(request, model, create)

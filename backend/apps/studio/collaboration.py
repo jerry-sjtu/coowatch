@@ -17,7 +17,7 @@ from apps.projects.models import Member, Project
 from apps.releases.views import allowed
 from config.api import Conflict, membership, validate, write_once
 
-from .design import artwork, sha, uid
+from .design import artwork, forbidden_remix, sha, transformed, uid
 from .models import License, Link, Revision
 
 
@@ -30,6 +30,19 @@ def token(link):
     return hmac.new(
         settings.SECRET_KEY.encode(), b"studio-link:" + link.public_id.bytes, "sha256"
     ).hexdigest()
+
+
+def shareable(revision):
+    from django.db.models import Q
+
+    return (
+        not forbidden_remix(revision)
+        and not revision.reference_set.filter(
+            Q(asset__license__isnull=True)
+            | Q(asset__license__expires__lte=now())
+            | ~Q(asset__state="ready")
+        ).exists()
+    )
 
 
 def link_data(item):
@@ -103,6 +116,8 @@ def issue(request, id):
                 main=True,
             )
             allowed(link.revision.variant.platform)
+            if not shareable(link.revision):
+                raise Conflict("存在未授权或已过期的素材，不能生成访客链接")
         link.token_hash = sha(token(link).encode())
         link.save()
         return link
@@ -167,6 +182,15 @@ def license_asset(request, id, asset_id):
     def create():
         if License.objects.filter(asset=asset).exists():
             raise Conflict("许可已登记，请重新上传以使用新条款")
+        if not data["remix"]:
+            refs = asset.reference_set.select_related("revision")
+            if refs.values("revision__variant").distinct().count() > 1 or any(
+                transformed(layer)
+                for ref in refs
+                for layer in ref.revision.cff["layers"]
+                if layer["id"] == ref.layer
+            ):
+                raise Conflict("已有版本对素材做过改编，请重新上传并在使用前登记许可")
         return License.objects.create(asset=asset, author=request.user, **data)
 
     return Response({"id": uid(write_once(request, License, create))}, 201)

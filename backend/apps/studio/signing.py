@@ -15,7 +15,7 @@ from apps.releases.models import Release
 from config.api import Conflict, validate, write_once
 
 from .collaboration import owner
-from .design import GEOMETRY, canonical, sha, uid
+from .design import GEOMETRY, canonical, forbidden_remix, sha, uid
 from .jobs import info
 from .models import Comment, Inspection, Signer, Snapshot, Task, Variant
 from .render import read_asset, render
@@ -39,19 +39,24 @@ def latest(release):
 
 
 def evidence(release):
-    return release.tests.select_related("photo").order_by("-id").first()
+    return release.tests.select_related("photo").order_by("-tested_at", "-id").first()
 
 
 def blockers(check):
     r, rev = check.release, check.revision
     terms = check.task.payload
     issues = []
-    if r != latest(r) or rev.variant.head_id != rev.pk:
+    if r.revision_id != rev.pk or r != latest(r) or rev.variant.head_id != rev.pk:
         issues.append("主线或终包已更新，请重新预检")
     if r.artifact.state != "ready" or r.artifact.kind != r.platform:
         issues.append("终包未就绪或平台不符")
     test = evidence(r)
-    if not test or test.result != "pass" or test.photo.state != "ready":
+    if (
+        not test
+        or test.tested_at < rev.created
+        or test.result != "pass"
+        or test.photo.state != "ready"
+    ):
         issues.append("缺少最新终包的通过实测及实拍")
     if Comment.objects.filter(
         revision__variant=rev.variant,
@@ -60,6 +65,8 @@ def blockers(check):
         resolved=False,
     ).exists():
         issues.append("请先处理未解决的阻断评论")
+    if forbidden_remix(rev):
+        issues.append("存在未经许可的改编素材")
     for ref in rev.reference_set.select_related("asset__license"):
         asset = ref.asset
         why = None
@@ -121,8 +128,8 @@ def preflight(request, id):
         r.publisher != data["publisher"] or r.region != data["region"]
     ):
         raise s.ValidationError("发行主体与地区必须和登记终包一致")
-    if Inspection.objects.filter(release=r).exclude(revision=v.head).exists():
-        raise Conflict("该终包已用于其他设计版本，请登记新终包并实测")
+    if not r.revision_id or r.revision_id != v.head_id:
+        raise Conflict("该终包未绑定当前设计版本，请登记新终包并实测")
 
     def create():
         task = Task.objects.create(

@@ -1,4 +1,5 @@
 import hashlib
+import io
 from datetime import timedelta
 
 from django.conf import settings
@@ -6,6 +7,7 @@ from django.db import transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
+from PIL import Image
 from rest_framework import serializers as s
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
@@ -113,16 +115,35 @@ def status(request, id):
 
 
 @api_view(["GET"])
-def download(request, id):
+def download(request, id, proxy=False):
     asset = get_object_or_404(
         Asset, project__member__user=request.user, public_id=id, state="ready"
     )
     platform_check(asset.kind)
+    if proxy:
+        if asset.kind != "artwork":
+            raise Http404
+    elif (
+        asset.kind in ("apple", "huawei", "artwork")
+        and not asset.project.member_set.filter(
+            user=request.user, role="owner"
+        ).exists()
+    ):
+        raise Http404
+    if asset.kind == "preview" and asset.author_id != request.user.pk:
+        raise Http404
     if request.path.endswith(".watchface") and asset.kind != "apple":
         raise Http404
     data = storage.read(asset.object_key, MAX_SIZE)
     if hashlib.sha256(data).hexdigest() != asset.digest:
         raise Conflict("文件校验失败")
+    if proxy:
+        with Image.open(io.BytesIO(data)) as image:
+            edge = max(1, min(768, max(image.size) // 2))
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            result = io.BytesIO()
+            image.save(result, "PNG")
+            return HttpResponse(result.getvalue(), content_type="image/png")
     mime, ext = {
         "apple": ("application/vnd.apple.watchface", "watchface"),
         "huawei": ("application/octet-stream", "hwt"),

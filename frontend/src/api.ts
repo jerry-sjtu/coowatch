@@ -33,6 +33,10 @@ interface Trial extends Entry {
   evidence: string;
 }
 export interface Release extends Entry {
+  revision: string | null;
+  seq: number | null;
+  next_tests: string | null;
+  next_trials: string | null;
   author_id: string;
   platform: Platform;
   name: string;
@@ -47,6 +51,8 @@ export interface Release extends Entry {
   trials: Trial[];
 }
 export interface Workspace {
+  heads: Partial<Record<Platform, { id: string; seq: number }>>;
+  next_releases: Record<Platform, string | null>;
   enabled: Platform[];
   releases: Release[];
 }

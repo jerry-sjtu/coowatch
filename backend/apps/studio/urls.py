@@ -5,6 +5,17 @@ from . import jobs, render, signing, versions, views
 
 urlpatterns = [
     path("projects", team.projects),
+    path(
+        "projects/<uuid:id>/studio/<str:platform>/history",
+        views.more,
+        {"section": "history"},
+    ),
+    path(
+        "projects/<uuid:id>/studio/<str:platform>/assets",
+        views.more,
+        {"section": "assets"},
+    ),
+    path("revisions/<uuid:id>/comments/page", views.thread),
     path("projects/<uuid:id>/studio/<str:platform>", views.studio),
     path("projects/<uuid:id>/invites", team.issue),
     path("projects/<uuid:id>/assets/<uuid:asset_id>/license", team.license_asset),

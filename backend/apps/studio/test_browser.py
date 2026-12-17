@@ -21,7 +21,6 @@ class Browser(StudioSetup, StaticLiveServerTestCase):
     def test_pair(self):
         from playwright.sync_api import expect, sync_playwright
 
-        self.package()
         errors = []
         with sync_playwright() as pw, ThreadPoolExecutor(max_workers=1) as pool:
             browser = pw.chromium.launch(
@@ -87,6 +86,8 @@ class Browser(StudioSetup, StaticLiveServerTestCase):
             capture(a, "compare")
             click(a, "采纳修改稿")
             a.get_by_text("主线 v4 · 已保存").wait_for()
+            pool.submit(self.package).result()
+            a.reload()
             click(a, "预检与签署")
             a.get_by_label("价格（最小货币单位）").fill("199")
             with a.expect_response(lambda r: r.url.endswith("/preflight")) as response:
@@ -145,3 +146,52 @@ class Browser(StudioSetup, StaticLiveServerTestCase):
                 "true",
             )
             browser.close()
+
+    def test_lost_generation_response(self):
+        from playwright.sync_api import sync_playwright
+
+        from .models import Task
+
+        requests = []
+
+        def intercept(route):
+            response = route.fetch()
+            requests.append(
+                (route.request.headers["idempotency-key"], response.json()["id"])
+            )
+            if len(requests) == 1:
+                route.abort()
+            else:
+                route.fulfill(response=response)
+
+        with sync_playwright() as pw, ThreadPoolExecutor(max_workers=1) as pool:
+            browser = pw.chromium.launch(
+                executable_path=os.environ.get("CHROMIUM_PATH")
+            )
+            ctx = browser.new_context()
+            ctx.add_cookies(
+                [
+                    {
+                        "name": "sessionid",
+                        "value": self.clients[self.a].cookies["sessionid"].value,
+                        "url": self.live_server_url,
+                    }
+                ]
+            )
+            page = ctx.new_page()
+            page.set_default_timeout(9000)
+            page.route("**/api/v1/ai/jobs", intercept)
+            page.goto(self.live_server_url)
+            page.get_by_text("生成背景 · 剩余", exact=False).click()
+            page.get_by_placeholder("深蓝海面", exact=False).fill("月亮")
+            generate = page.get_by_role("button", name="生成两张候选图")
+            generate.click()
+            page.get_by_role("alert").wait_for()
+            with page.expect_response(lambda r: r.url.endswith("/ai/jobs")):
+                generate.click()
+            self.assertTrue(pool.submit(worker).result())
+            page.get_by_role("button", name="生成高清").first.wait_for()
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(requests[0], requests[1])
+            browser.close()
+        self.assertEqual(Task.objects.count(), 1)

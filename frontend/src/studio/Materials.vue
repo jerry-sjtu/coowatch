@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from "vue";
 import { api, upload } from "../api";
-import { art, waitJob, type Job, type Studio } from "./types";
+import { proxy, art, waitJob, type Job, type Studio } from "./types";
 const props = defineProps<{ data: Studio; project: string; user: string }>();
-const emit = defineEmits<{ add: [string]; refresh: [] }>();
+const emit = defineEmits<{ add: [string]; refresh: []; more: [] }>();
 const progress = ref(""),
   error = ref(""),
   prompt = ref(""),
@@ -33,10 +33,23 @@ async function perform(fn: () => Promise<void>) {
 }
 async function send(path: string, body: object) {
   await perform(async () => {
-    const j = await api<Job>(path, body);
+    // Keep the same intent across lost responses, reloads and polling failures.
+    // Only its fingerprint and random key are stored in this tab.
+    const bytes = new TextEncoder().encode(
+      JSON.stringify([props.user, props.project, path, body]),
+    );
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const slot =
+      "coowatch:pending:" +
+      Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+    const key = sessionStorage.getItem(slot) ?? crypto.randomUUID();
+    sessionStorage.setItem(slot, key);
+    const j = await api<Job>(path, body, key);
     progress.value = "正在生成，可继续编辑";
     emit("refresh");
     const done = await waitJob(j);
+    if (["done", "failed", "review"].includes(done.state))
+      sessionStorage.removeItem(slot);
     if (done.state !== "done") error.value = states[done.state];
   });
 }
@@ -143,14 +156,14 @@ async function register(e: Event) {
   <div v-for="a in data.assets" :key="a.id" class="asset">
     <div class="row">
       <button
+        :disabled="a.license?.remix === false && a.user !== user"
         :aria-label="'插入 ' + a.author + ' 的素材'"
         @click="emit('add', a.id)"
       >
-        <img :src="art(a.id)" loading="lazy" alt="" />＋ 插入
+        <img :src="proxy(a.id)" loading="lazy" alt="" />＋ 插入
       </button>
       <div>
-        <b>{{ a.author }}</b
-        ><small v-if="a.license"
+        <b>{{ a.author }}</b><small v-if="a.license"
           >{{ a.license.commercial ? "可商用" : "仅非商用" }} ·
           {{ a.license.remix ? "可改编" : "禁改编" }}</small
         >
@@ -183,6 +196,7 @@ async function register(e: Event) {
       <button :disabled="!!progress">确认授权</button>
     </form>
   </div>
+  <button v-if="data.next_assets" @click="emit('more')">加载更多素材</button>
 </template>
 <style scoped>
 img {

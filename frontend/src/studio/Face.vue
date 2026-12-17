@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, watch } from "vue";
 import geometry from "../../../backend/apps/studio/geometry.json";
-import { art, type Layer, type Design } from "./types";
+import { proxy, type Layer, type Design } from "./types";
 const props = withDefaults(
   defineProps<{
     design: Design;
@@ -100,7 +100,7 @@ async function paint() {
   const layers = props.design.layers;
   const urls = [
     "/api/v1/themes/" + platform.value + "/" + (props.design.theme || "tide"),
-    ...layers.filter((l) => l.type === "image").map((l) => art(l.asset!)),
+    ...layers.filter((l) => l.type === "image").map((l) => proxy(l.asset!)),
   ];
   const loaded = await Promise.all(
     urls.map((url) => picture(url).catch(() => null)),

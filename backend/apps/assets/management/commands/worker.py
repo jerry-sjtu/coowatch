@@ -1,24 +1,51 @@
-import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
+from threading import Event
 
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections
+from django.db import close_old_connections, connections
 
 from apps.assets.services import process_one
 from apps.studio.jobs import work
 
+QUEUES = {
+    "uploads": process_one,
+    "generation": partial(work, ("preview", "upscale")),
+    "checks": partial(work, ("check",)),
+}
 
-class Command(BaseCommand):
-    help = "Verify uploads and process studio jobs"
 
-    def add_arguments(self, parser):
-        parser.add_argument("--once", action="store_true")
-
-    def handle(self, once, **kwargs):
-        while True:
+def consume(take, once, stop):
+    try:
+        while not stop.is_set():
             close_old_connections()
-            uploaded = process_one()
-            worked = work() or uploaded
+            worked = take()
             if once:
                 return
             if not worked:
-                time.sleep(1)
+                stop.wait(1)
+    finally:
+        connections.close_all()
+
+
+class Command(BaseCommand):
+    help = "Run independent upload, generation and preflight consumers"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--once", action="store_true")
+        parser.add_argument("--queue", choices=["all", *QUEUES], default="all")
+
+    def handle(self, once, queue, **kwargs):
+        stop = Event()
+        if queue != "all":
+            return consume(QUEUES[queue], once, stop)
+        with ThreadPoolExecutor(max_workers=len(QUEUES)) as pool:
+            tasks = [pool.submit(consume, take, once, stop) for take in QUEUES.values()]
+            try:
+                if not once:
+                    wait(tasks, return_when=FIRST_COMPLETED)
+                    stop.set()
+                for task in tasks:
+                    task.result()
+            finally:
+                stop.set()

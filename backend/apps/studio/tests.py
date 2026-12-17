@@ -129,7 +129,7 @@ class StudioSetup:
         return entry["id"]
 
     def package(self, version="1", test=True):
-        asset = self.upload("huawei", archive("huawei"))
+        asset = self.upload("huawei", archive("huawei") + version.encode())
         r = self.post(
             self.a,
             "releases",
@@ -137,6 +137,7 @@ class StudioSetup:
                 "project": self.p,
                 "name": "潮汐",
                 "platform": "huawei",
+                "revision": self.studio(self.a)["head"],
                 "version": version,
                 "artifact": asset,
                 "publisher": "设计师",
@@ -280,6 +281,7 @@ class Studio(StudioSetup, TestCase):
             {
                 "project": self.p,
                 "platform": "apple",
+                "revision": rev,
                 "name": "潮汐",
                 "artifact": self.upload("apple", archive("apple"), self.b),
                 "version": "1",

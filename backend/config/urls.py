@@ -53,9 +53,12 @@ api = [
     path("assets/<uuid:id>/bytes", assets.local_put),
     path("assets/<uuid:id>/complete", assets.complete),
     path("assets/<uuid:id>", assets.status),
+    path("assets/<uuid:id>/proxy", assets.download, {"proxy": True}),
     path("assets/<uuid:id>/file", assets.download),
     path("assets/<uuid:id>/face.watchface", assets.download),
     path("releases", releases.register),
+    path("releases/<uuid:id>/tests/page", releases.older, {"kind": "tests"}),
+    path("releases/<uuid:id>/trials/page", releases.older, {"kind": "trials"}),
     path("releases/<uuid:id>/tests", releases.record),
     path("releases/<uuid:id>/trials", releases.record, {"trial": True}),
 ]
