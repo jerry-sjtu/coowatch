@@ -1,0 +1,133 @@
+import hashlib
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils.timezone import now
+from rest_framework import serializers as s
+from rest_framework.decorators import api_view
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
+from config.api import Conflict, membership, validate, write_once
+
+from . import storage
+from .models import Asset, Verification
+from .services import MAX_SIZE
+
+
+class Upload(s.Serializer):
+    project = s.UUIDField()
+    kind = s.ChoiceField(choices=("apple", "huawei", "photo"))
+    size = s.IntegerField(min_value=1, max_value=MAX_SIZE)
+
+
+def platform_check(kind):
+    if kind != "photo" and kind not in settings.PILOT_ENABLED:
+        raise PermissionDenied("该平台试点已暂停")
+
+
+def owned(request, id, lock=False):
+    asset = get_object_or_404(
+        Asset.objects.select_related("project"), public_id=id, author=request.user
+    )
+    membership(request, asset.project.public_id, lock)
+    platform_check(asset.kind)
+    if lock:
+        return Asset.objects.select_for_update().get(pk=asset.pk)
+    return asset
+
+
+def pending(asset):
+    if asset.state != "pending" or now() - asset.created > timedelta(minutes=15):
+        raise Conflict("上传已结束或过期")
+
+
+def info(asset):
+    return {
+        "id": asset.public_id,
+        "state": asset.state,
+        "reason": asset.reason,
+        "digest": asset.digest,
+    }
+
+
+@api_view(["POST"])
+def uploads(request):
+    values = validate(Upload, request)
+    platform_check(values["kind"])
+    with transaction.atomic():
+        project = membership(request, values.pop("project"), True).project
+        asset = write_once(
+            request,
+            Asset,
+            lambda: Asset.objects.create(
+                project=project, author=request.user, **values
+            ),
+        )
+    result = info(asset)
+    if asset.state == "pending":
+        pending(asset)
+        result["url"] = storage.upload_url(asset)
+    return Response(result, 201)
+
+
+@api_view(["PUT"])
+def local_put(request, id):
+    if settings.S3_BUCKET:
+        raise Http404
+    asset = owned(request, id)
+    pending(asset)
+    if request.META.get("CONTENT_LENGTH") != str(asset.size):
+        raise s.ValidationError("上传大小不一致")
+    raw = request.read(asset.size + 1)
+    if len(raw) != asset.size:
+        raise s.ValidationError("上传不完整")
+    try:
+        storage.put(asset.staging_key, raw)
+    except FileExistsError:
+        raise Conflict("请重新申请上传")
+    return Response(status=204)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def complete(request, id):
+    asset = owned(request, id, True)
+    if asset.state == "pending":
+        pending(asset)
+        asset.state = "checking"
+        asset.save(update_fields=["state"])
+        Verification.objects.create(asset=asset)
+    return Response(info(asset), 202 if asset.state == "checking" else 200)
+
+
+@api_view(["GET"])
+def status(request, id):
+    return Response(info(owned(request, id)))
+
+
+@api_view(["GET"])
+def download(request, id):
+    asset = get_object_or_404(
+        Asset, project__member__user=request.user, public_id=id, state="ready"
+    )
+    platform_check(asset.kind)
+    if request.path.endswith(".watchface") and asset.kind != "apple":
+        raise Http404
+    data = storage.read(asset.object_key, MAX_SIZE)
+    if hashlib.sha256(data).hexdigest() != asset.digest:
+        raise Conflict("文件校验失败")
+    mime, ext = {
+        "apple": ("application/vnd.apple.watchface", "watchface"),
+        "huawei": ("application/octet-stream", "hwt"),
+        "photo": ("image/jpeg", "jpg"),
+    }[asset.kind]
+    response = HttpResponse(data, content_type=mime)
+    if asset.kind != "photo":
+        response["Content-Disposition"] = (
+            f'attachment; filename="{asset.public_id}.{ext}"'
+        )
+    return response

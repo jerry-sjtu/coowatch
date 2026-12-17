@@ -1,0 +1,73 @@
+from django.contrib.admin import AdminSite, ModelAdmin
+from django.http import HttpResponseForbidden, JsonResponse
+from django.shortcuts import redirect
+from django.urls import include, path
+from django.views.decorators.http import require_GET
+from django.views.generic import TemplateView
+
+from apps.accounts import views as auth
+from apps.accounts.models import Audit
+from apps.assets import views as assets
+from apps.releases import views as releases
+
+
+class PilotAdmin(AdminSite):
+    def login(self, request, extra_context=None):
+        if request.user.is_authenticated:
+            return HttpResponseForbidden()
+        return redirect("/")
+
+    def logout(self, request, extra_context=None):
+        return auth.signout(request)
+
+    def get_urls(self):
+        return [
+            p
+            for p in super().get_urls()
+            if getattr(p, "name", None)
+            not in ("password_change", "password_change_done")
+        ]
+
+
+class AuditLog(ModelAdmin):
+    list_display = ("at", "actor", "action", "target", "request_id")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+admin = PilotAdmin()
+admin.register(Audit, AuditLog)
+api = [
+    path("me", auth.me),
+    path("logout", auth.signout),
+    path("projects/<uuid:id>", releases.workspace),
+    path("assets/uploads", assets.uploads),
+    path("assets/<uuid:id>/bytes", assets.local_put),
+    path("assets/<uuid:id>/complete", assets.complete),
+    path("assets/<uuid:id>", assets.status),
+    path("assets/<uuid:id>/file", assets.download),
+    path("assets/<uuid:id>/face.watchface", assets.download),
+    path("releases", releases.register),
+    path("releases/<uuid:id>/tests", releases.record),
+    path("releases/<uuid:id>/trials", releases.record, {"trial": True}),
+]
+urlpatterns = [
+    path("", TemplateView.as_view(template_name="index.html")),
+    path("healthz", lambda request: JsonResponse({"ok": True})),
+    path("auth/<str:p>/start", auth.start),
+    path("auth/<str:p>/unbind", auth.unbind),
+    path("auth/apple/callback", auth.apple_post),
+    path(
+        "auth/apple/finish", require_GET(auth.callback), {"p": "apple", "finish": True}
+    ),
+    path("auth/<str:p>/callback", auth.get_callback),
+    path("admin/", admin.urls),
+    path("api/v1/", include(api)),
+]

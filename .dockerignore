@@ -1,0 +1,12 @@
+.git
+**/.env*
+**/.venv
+**/.ruff_cache
+**/*.sqlite3
+**/private
+**/staticfiles
+**/node_modules
+**/dist
+**/__pycache__
+**/*.p8
+**/*.pem

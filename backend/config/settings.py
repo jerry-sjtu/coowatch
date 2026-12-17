@@ -1,0 +1,140 @@
+import os
+from pathlib import Path
+
+import pymysql
+from django.core.exceptions import ImproperlyConfigured
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+env = os.environ.get
+DEBUG = env("DEBUG") == "1"
+SECRET_KEY = env("SECRET_KEY", "development-only" if DEBUG else "")
+if not SECRET_KEY:
+    raise ImproperlyConfigured("Set SECRET_KEY")
+ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "allauth",
+    "allauth.account",
+    "allauth.socialaccount",
+    "apps.accounts",
+    "apps.projects",
+    "apps.assets",
+    "apps.releases",
+]
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "allauth.account.middleware.AccountMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "config.api.request_context",
+]
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+DIST = BASE_DIR.parent / "frontend/dist"
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [DIST],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ]
+        },
+    }
+]
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STATICFILES_DIRS = [("assets", DIST / "assets")] if (DIST / "assets").exists() else []
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+if DEBUG and env("DB_ENGINE") == "sqlite":
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "dev.sqlite3",
+        }
+    }
+else:
+    pymysql.install_as_MySQLdb()
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.mysql",
+            "NAME": env("MYSQLDATABASE", "coowatch"),
+            "USER": env("MYSQLUSER", "coowatch"),
+            "PASSWORD": env("MYSQLPASSWORD", ""),
+            "HOST": env("MYSQLHOST", "127.0.0.1"),
+            "PORT": env("MYSQLPORT", "3306"),
+            "OPTIONS": {
+                "charset": "utf8mb4",
+                "isolation_level": "read committed",
+                "init_command": "SET sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
+            },
+            "TEST": {"CHARSET": "utf8mb4", "COLLATION": "utf8mb4_0900_as_cs"},
+        }
+    }
+LANGUAGE_CODE = "zh-hans"
+TIME_ZONE = "UTC"
+USE_TZ = True
+AUTH_USER_MODEL = "accounts.User"
+SOCIALACCOUNT_ONLY = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = False
+SOCIALACCOUNT_STORE_TOKENS = False
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
+SECURE_SSL_REDIRECT = not DEBUG
+SECURE_REFERRER_POLICY = "no-referrer"
+if env("TRUST_HTTPS_PROXY") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication"
+    ],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "EXCEPTION_HANDLER": "config.api.error_response",
+}
+CSRF_FAILURE_VIEW = "config.api.csrf_failure"
+PRIVATE_ROOT = BASE_DIR / "private"
+S3_BUCKET = env("S3_BUCKET", "")
+S3_ENDPOINT = env("S3_ENDPOINT")
+S3_REGION = env("S3_REGION", "auto")
+PILOT_ENABLED = {
+    p for p in ("huawei", "apple") if env(p.upper() + "_ENABLED", "1") == "1"
+}
+OAUTH = {
+    p: {
+        "id": env(p.upper() + "_CLIENT_ID"),
+        "secret": env(p.upper() + "_CLIENT_SECRET"),
+    }
+    for p in ("google", "github", "apple")
+}
+OAUTH["apple"].update(
+    team=env("APPLE_TEAM_ID"),
+    kid=env("APPLE_KEY_ID"),
+    secret=env("APPLE_PRIVATE_KEY", "").replace("\\n", "\n"),
+)
+# Keep OAuth callback parameters out of Django development and error logs.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "loggers": {
+        "django.server": {"handlers": [], "propagate": False},
+        "django.request": {"handlers": [], "propagate": False},
+    },
+}
+ACCOUNT_EMAIL_VERIFICATION = "none"

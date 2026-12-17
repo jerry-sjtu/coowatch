@@ -1,0 +1,120 @@
+export type Platform = "apple" | "huawei";
+export type Project = { id: string; name: string; role: string };
+export type Session = {
+  csrf: string;
+  providers: string[];
+  user: null | {
+    name: string;
+    staff: boolean;
+    identities: string[];
+    projects: Project[];
+  };
+};
+interface Entry {
+  id: string;
+  created: string;
+  author: string;
+}
+interface Test extends Entry {
+  device: string;
+  watch_os: string;
+  phone_os: string;
+  result: string;
+  notes: string;
+  photo: string;
+  tested_at: string;
+}
+interface Trial extends Entry {
+  qualification: string;
+  report_sample: string;
+  status: string;
+  reference: string;
+  evidence: string;
+}
+export interface Release extends Entry {
+  platform: Platform;
+  name: string;
+  version: string;
+  artifact: string;
+  digest: string;
+  publisher: string;
+  region: string;
+  base: string;
+  dependencies: string;
+  tests: Test[];
+  trials: Trial[];
+}
+export interface Workspace {
+  enabled: Platform[];
+  releases: Release[];
+}
+type Asset = { id: string; url: string; state: string; reason: string };
+let csrf = "";
+export async function api<T>(
+  path: string,
+  data?: object,
+  key = crypto.randomUUID(),
+): Promise<T> {
+  const r = await fetch(
+    "/api/v1/" + path,
+    data
+      ? {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrf,
+            "Idempotency-Key": key,
+          },
+          body: JSON.stringify(data),
+        }
+      : {},
+  );
+  const payload = await r.json().catch(() => null);
+  if (!r.ok || !payload) {
+    const detail = payload?.details;
+    throw new Error(
+      detail && !detail.detail && Object.keys(detail).length
+        ? Object.values(detail).flat().join(" ")
+        : payload?.message || "请求失败，请刷新后重试",
+    );
+  }
+  if (payload.csrf) csrf = payload.csrf;
+  return payload;
+}
+export async function upload(
+  file: File,
+  project: string,
+  kind: string,
+  progress: (s: string) => void,
+) {
+  if (!file.size || file.size > 32 * 1024 * 1024)
+    throw new Error("请选择不超过 32 MB 的非空文件");
+  progress("正在上传…");
+  let a = await api<Asset>("assets/uploads", {
+    project,
+    kind,
+    size: file.size,
+  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+  };
+  if (a.url.startsWith("/")) headers["X-CSRFToken"] = csrf;
+  const put = await fetch(a.url, { method: "PUT", headers, body: file });
+  if (!put.ok) throw new Error("上传失败，请重新选择文件");
+  progress("正在校验…");
+  const path = "assets/" + a.id;
+  a = await api<Asset>(path + "/complete", {});
+  for (let i = 0; a.state === "checking" && i < 25; i++) {
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(2000 + i * 1000, 10000)),
+    );
+    a = await api<Asset>(path);
+  }
+  if (a.state !== "ready")
+    throw new Error(
+      a.state === "failed"
+        ? "文件未通过校验，请检查格式与内容（" + a.reason + "）"
+        : "校验超时，请确认后台任务运行正常",
+    );
+  return a.id;
+}

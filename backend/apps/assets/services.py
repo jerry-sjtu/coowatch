@@ -1,0 +1,131 @@
+import hashlib
+import io
+import logging
+import uuid
+import zipfile
+import zlib
+from datetime import timedelta
+
+from botocore.exceptions import BotoCoreError, ClientError
+from django.db import transaction
+from django.utils.timezone import now
+from PIL import Image, ImageOps
+
+from . import storage
+from .models import Asset, Verification
+
+MAX_SIZE = 32 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+
+def verify(kind, data):
+    if kind == "photo":
+        try:
+            with Image.open(io.BytesIO(data), formats=["JPEG", "PNG"]) as image:
+                if image.width * image.height > 24000000 or getattr(
+                    image, "is_animated", False
+                ):
+                    raise ValueError
+                image = ImageOps.exif_transpose(image).convert("RGB")
+                image.thumbnail((3000, 3000))
+                image.info.clear()
+                out = io.BytesIO()
+                image.save(out, "JPEG", quality=92)
+                return out.getvalue()
+        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as e:
+            raise ValueError("invalid_photo") from e
+    # Inspect a bounded archive in memory. Never extract user-controlled paths.
+    try:
+        if not data.startswith(b"PK\x03\x04"):
+            raise ValueError("invalid_archive")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            files = archive.infolist()
+            if len(files) > 2048 or sum(f.file_size for f in files) > 128 * 1024 * 1024:
+                raise ValueError("archive_limits")
+            names = {f.filename.lower() for f in files if not f.is_dir()}
+            marker = {"huawei": "description.xml", "apple": "face.json"}[kind]
+            if marker not in names or archive.testzip() is not None:
+                raise ValueError("invalid_package")
+    except (
+        zipfile.BadZipFile,
+        RuntimeError,
+        NotImplementedError,
+        EOFError,
+        zlib.error,
+    ) as e:
+        raise ValueError("invalid_archive") from e
+    return data
+
+
+@transaction.atomic
+def claim():
+    job = (
+        Verification.objects.select_for_update(skip_locked=True)
+        .filter(run_after__lte=now())
+        .order_by("run_after", "id")
+        .first()
+    )
+    if not job:
+        return
+    job.attempts += 1
+    job.lease = uuid.uuid4()
+    job.run_after = now() + timedelta(minutes=3)
+    job.save()
+    return job
+
+
+@transaction.atomic
+def finish(job, key="", digest="", error="", retry=False):
+    current = (
+        Verification.objects.select_for_update()
+        .filter(pk=job.pk, lease=job.lease, run_after__gt=now())
+        .first()
+    )
+    if not current:
+        return False
+    if retry and current.attempts < 3:
+        current.lease = None
+        current.run_after = now() + timedelta(seconds=2**current.attempts)
+        current.save()
+        return False
+    Asset.objects.filter(pk=current.asset_id).update(
+        state="failed" if error else "ready",
+        object_key=key,
+        digest=digest,
+        reason=error,
+    )
+    current.delete()
+    return True
+
+
+def process_one():
+    job = claim()
+    if not job:
+        return False
+    asset = job.asset
+    key = f"private/{asset.public_id.hex}/{job.lease.hex}"
+    try:
+        if job.attempts > 3:
+            raise ValueError("lease_expired")
+        raw = storage.read(asset.staging_key, asset.size)
+        if len(raw) != asset.size:
+            raise ValueError("size_mismatch")
+        data = verify(asset.kind, raw)
+        storage.put(key, data)
+    except ValueError as exc:
+        complete = finish(
+            job, error=str(exc)[:64] if str(exc).isidentifier() else "invalid_file"
+        )
+    except (OSError, BotoCoreError, ClientError) as exc:
+        logger.warning("Verification %s failed: %s", job.pk, type(exc).__name__)
+        complete = finish(job, error="verification_failed", retry=True)
+    else:
+        complete = finish(job, key, hashlib.sha256(data).hexdigest())
+        if not complete:
+            storage.remove(key)
+    if complete:
+        try:
+            storage.remove(asset.staging_key)
+        except (OSError, BotoCoreError, ClientError):
+            logger.warning("Quarantine cleanup pending for asset %s", asset.public_id)
+    return True

@@ -1,0 +1,369 @@
+<script setup lang="ts">
+import { computed, ref, onMounted } from "vue";
+import {
+  api,
+  type Session,
+  type Project,
+  type Workspace,
+  type Release,
+  type Platform,
+} from "./api";
+import Dial from "./Dial.vue";
+import EntryForm from "./EntryForm.vue";
+const session = ref<Session>();
+const project = ref<Project>();
+const workspace = ref<Workspace>();
+const platform = ref<Platform>("huawei");
+const platforms: Platform[] = ["huawei", "apple"];
+const names = { huawei: "华为手表", apple: "Apple Watch" };
+const accounts: Record<string, string> = {
+  google: "Google",
+  apple: "Apple ID",
+  github: "GitHub",
+};
+const messages: Record<string, string> = {
+  invite: "该身份尚未获邀，请联系内测负责人。",
+  cancel: "授权已取消。",
+  denied: "授权未完成，请检查身份后重试。",
+  bind: "新身份已绑定。",
+  reauth: "请在验证已有身份后 5 分钟内完成操作。",
+};
+const status: Record<string, string> = {
+  pass: "通过",
+  fail: "未通过",
+  blocked: "受阻",
+  submitted: "已提交",
+  accepted: "已通过",
+  rejected: "已驳回",
+};
+const auth = new URLSearchParams(location.search).get("auth") || "";
+const settings = ref(["reauth", "bind"].includes(auth));
+const notice = ref(messages[auth] || "");
+const error = ref("");
+const releases = computed(
+  () =>
+    workspace.value?.releases.filter((r) => r.platform === platform.value) ??
+    [],
+);
+const enabled = computed(() =>
+  workspace.value?.enabled.includes(platform.value),
+);
+const form = ref<{ mode: "test" | "trial" | "register"; release?: Release }>();
+const format = (value: string) =>
+  new Date(value).toLocaleString("zh-CN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+const file = (id: string, apple = false) =>
+  "/api/v1/assets/" + id + (apple ? "/face.watchface" : "/file");
+async function reload() {
+  if (!project.value) return;
+  const id = project.value.id;
+  workspace.value = undefined;
+  error.value = "";
+  try {
+    const result = await api<Workspace>("projects/" + id);
+    if (id === project.value.id) workspace.value = result;
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
+}
+async function init() {
+  try {
+    if (auth) history.replaceState(null, "", "/");
+    session.value = await api<Session>("me");
+    project.value = session.value.user?.projects[0];
+    await reload();
+    if (!enabled.value && workspace.value?.enabled.length)
+      platform.value = workspace.value.enabled[0];
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
+}
+async function signout() {
+  try {
+    await api("logout", {});
+    location.assign("/");
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
+}
+onMounted(init);
+</script>
+
+<template>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="32" aria-hidden="true">
+        <circle
+          cx="18"
+          cy="18"
+          r="15"
+          stroke="currentColor"
+          stroke-width="4"
+          fill="none"
+        />
+        <path
+          d="M9 17l5 6 9-12M18 18l5 5 5-7"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3.2"
+          stroke-linejoin="round"
+        /></svg
+      >Coowatch
+    </div>
+    <nav v-if="session?.user">
+      <button class="plain" @click="settings = !settings">
+        {{ settings ? "返回工作室" : session.user.name + " · 账号" }}</button
+      ><button @click="signout">退出</button>
+    </nav>
+    <small v-else>创作者内测</small>
+  </header>
+  <main>
+    <p v-if="error" role="alert">
+      {{ error }} <button @click="init">重试</button>
+    </p>
+    <p v-if="notice" class="notice" role="status">
+      {{ notice }} <button class="plain" @click="notice = ''">关闭</button>
+    </p>
+    <p v-if="!session && !error">正在打开工作室…</p>
+    <section v-else-if="session && !session.user" class="login">
+      <div class="art">
+        <div class="orbit"></div>
+        <Dial round />
+        <div class="caption">
+          <strong>潮汐</strong><span>TIDES &nbsp; / &nbsp; 01</span>
+        </div>
+      </div>
+      <div class="signin">
+        <div class="eyebrow">CREATOR STUDIO</div>
+        <h1>登录表盘工作室</h1>
+        <p>与搭档一起管理表盘版本，记录真机实测。</p>
+        <form
+          v-for="(name, p) in accounts"
+          :key="p"
+          :action="'/auth/' + p + '/start'"
+          method="post"
+        >
+          <input
+            type="hidden"
+            name="csrfmiddlewaretoken"
+            :value="session.csrf"
+          />
+          <button :disabled="!session.providers.includes(p)">
+            <svg v-if="p === 'google'" viewBox="0 0 24 24">
+              <path d="M22 12H12" stroke="#4285f4" stroke-width="4" />
+              <circle
+                cx="12"
+                cy="12"
+                r="9"
+                fill="none"
+                stroke="#ea4335"
+                stroke-width="4"
+                stroke-dasharray="16 41"
+                transform="rotate(144 12 12)"
+              />
+              <circle
+                v-for="(c, i) in ['#4285f4', '#34a853', '#fbbc05', '#ea4335']"
+                :key="c"
+                cx="12"
+                cy="12"
+                r="9"
+                fill="none"
+                :stroke="c"
+                stroke-width="4"
+                :stroke-dasharray="['9 48', '14 43', '8 49', '19 38'][i]"
+                :transform="'rotate(' + [0, 54, 142, 189][i] + ' 12 12)'"
+              />
+            </svg>
+            <svg v-else-if="p === 'apple'" viewBox="0 0 24 24">
+              <path
+                d="M16 1c0 2.4-1.7 4.7-4.1 4.6C11.7 3.4 13.8 1.1 16 1ZM20.9 16.7c-.7 2.2-3 6.3-5.1 6.3-1.5 0-2.2-1-3.9-1s-2.6 1-4 1C5 23 1.5 16.4 2 11.6c.5-4 3.8-6.2 6.6-5.6 1.5.3 2.5 1 3.4 1 1.2 0 2.7-1.4 5-1 1.6.2 2.9 1 3.8 2.3-3.9 2.1-3.6 6.7.1 8.4Z"
+              />
+            </svg>
+            <svg v-else viewBox="0 0 24 24">
+              <path
+                d="M12 1a11 11 0 0 0-3.5 21.4c.5.1.7-.2.7-.5v-2c-3.1.7-3.8-1.3-3.8-1.3-.5-1.3-1.3-1.6-1.3-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.6 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.5-.3-5.1-1.2-5.1-5.5 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 .9-.3 3.1 1.1a10.9 10.9 0 0 1 5.8 0C17 5 18 5.3 18 5.3c.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.6 5.2-5.1 5.5.4.4.8 1.1.8 2.2v2.9c0 .3.2.6.7.5A11 11 0 0 0 12 1Z"
+              />
+            </svg>
+            使用 {{ name }} 登录
+          </button>
+        </form>
+        <small>{{
+          session.providers.length
+            ? "请使用已获邀的账号。"
+            : "登录服务尚未配置，请联系管理员。"
+        }}</small>
+      </div>
+    </section>
+    <section v-else-if="session?.user && settings" class="panel account">
+      <h2>登录身份</h2>
+      <p>绑定或解绑前，请先验证已有身份。解绑后需要重新登录。</p>
+      <div class="row" v-for="(name, p) in accounts" :key="p">
+        <strong>{{ name }}</strong>
+        <nav>
+          <form
+            v-for="action in session.user.identities.includes(p)
+              ? ['reauth', 'unbind']
+              : ['bind']"
+            :key="action"
+            :action="
+              '/auth/' + p + (action === 'unbind' ? '/unbind' : '/start')
+            "
+            method="post"
+          >
+            <input
+              type="hidden"
+              name="csrfmiddlewaretoken"
+              :value="session.csrf"
+            />
+            <input type="hidden" name="purpose" :value="action" />
+            <button
+              :disabled="
+                action === 'unbind'
+                  ? session.user.identities.length === 1
+                  : !session.providers.includes(p)
+              "
+            >
+              {{
+                action === "reauth"
+                  ? "验证身份"
+                  : action === "bind"
+                    ? "绑定"
+                    : "解绑"
+              }}
+            </button>
+          </form>
+        </nav>
+      </div>
+      <a v-if="session.user.staff" href="/admin/">管理后台</a>
+    </section>
+    <template v-else-if="session?.user">
+      <p v-if="!project">尚未分配项目，请联系内测负责人。</p>
+      <template v-else>
+        <div class="row heading">
+          <div>
+            <div class="eyebrow">PRIVATE STUDIO</div>
+            <h1>{{ project.name }}</h1>
+          </div>
+          <select
+            v-if="session.user.projects.length > 1"
+            v-model="project"
+            @change="reload"
+            aria-label="项目"
+          >
+            <option
+              v-for="pr in session.user.projects"
+              :value="pr"
+              :key="pr.id"
+            >
+              {{ pr.name }}
+            </option>
+          </select>
+          <small
+            >{{ project.role === "owner" ? "主理人" : "搭档" }} ·
+            私有项目</small
+          >
+        </div>
+        <nav class="tabs">
+          <button
+            v-for="p in platforms"
+            :key="p"
+            :aria-pressed="p === platform"
+            @click="platform = p"
+          >
+            {{ names[p] }}
+          </button>
+        </nav>
+        <section class="studio" v-if="workspace">
+          <div class="art">
+            <Dial :round="platform === 'huawei'" />
+            <div class="caption">设计示意 · 非实测</div>
+          </div>
+          <div>
+            <div class="row">
+              <h2>终包与实测</h2>
+              <button
+                class="primary"
+                :disabled="!enabled"
+                @click="form = { mode: 'register' }"
+              >
+                ＋ 登记终包
+              </button>
+            </div>
+            <p v-if="!enabled">该平台试点已暂停，仅保留历史记录。</p>
+            <div v-if="!releases.length" class="panel empty">
+              <h3>尚未登记终包</h3>
+              <p>
+                {{
+                  platform === "apple"
+                    ? "上传 .watchface，再用 iPhone Safari 验证添加流程。"
+                    : "上传 .hwt，再记录手表显示效果和渠道试提交结果。"
+                }}
+              </p>
+            </div>
+            <article v-for="r in releases" :key="r.id" class="panel">
+              <div class="row">
+                <h3>{{ r.name }} · {{ r.version }}</h3>
+                <small>{{ r.author }} · {{ format(r.created) }}</small>
+              </div>
+              <p>
+                {{
+                  r.platform === "apple"
+                    ? "底版 " + r.base + " · 依赖 " + r.dependencies
+                    : r.publisher + " · " + r.region
+                }}
+              </p>
+              <code>SHA-256 &nbsp; {{ r.digest }}</code>
+              <nav v-if="enabled" class="actions">
+                <a :href="file(r.artifact, r.platform === 'apple')">{{
+                  r.platform === "apple" ? "打开 .watchface" : "下载 .hwt"
+                }}</a>
+                <button @click="form = { mode: 'test', release: r }">
+                  记录实测
+                </button>
+                <button
+                  v-if="r.platform === 'huawei' && project.role === 'owner'"
+                  @click="form = { mode: 'trial', release: r }"
+                >
+                  登记试提交
+                </button>
+              </nav>
+              <p v-if="!r.tests.length">等待真机实测</p>
+              <details v-for="t in r.tests" :key="t.id">
+                <summary>
+                  {{ t.device }} · {{ status[t.result] }} ·
+                  {{ format(t.tested_at) }}
+                </summary>
+                <p>{{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}</p>
+                <p>{{ t.notes }}</p>
+                <a :href="file(t.photo)" target="_blank">查看实拍 ↗</a>
+              </details>
+              <details v-for="t in r.trials" :key="t.id">
+                <summary>
+                  华为试提交 · {{ status[t.status] }} · {{ format(t.created) }}
+                </summary>
+                <p>
+                  {{ t.author }} · {{ t.reference }} · {{ t.qualification }}
+                </p>
+                <p>报表取样 · {{ t.report_sample }}</p>
+                <a :href="file(t.evidence)" target="_blank">查看凭证 ↗</a>
+              </details>
+            </article>
+          </div>
+          <EntryForm
+            v-if="form"
+            v-bind="form"
+            :platform="platform"
+            :project="project"
+            @close="form = undefined"
+            @saved="
+              form = undefined;
+              reload();
+            "
+          />
+        </section>
+      </template>
+    </template>
+  </main>
+</template>
