@@ -150,6 +150,11 @@ def check_usage(variant, cff, assets, user, base, source=None):
     from .models import Reference
 
     original = {l["id"]: l for l in base.cff["layers"]} if base else {}
+    sourced = (
+        {l["id"]: l for l in source.cff["layers"]}
+        if source and source.variant_id == variant.pk
+        else {}
+    )
     for layer in cff["layers"]:
         if layer["type"] != "image":
             continue
@@ -159,7 +164,9 @@ def check_usage(variant, cff, assets, user, base, source=None):
             raise ValidationError("素材许可已过期，请移除或替换")
         if not license or license.remix:
             continue
-        unchanged = original.get(layer["id"]) == layer
+        unchanged = (
+            original.get(layer["id"]) == layer or sourced.get(layer["id"]) == layer
+        )
         if not unchanged and user.pk != asset.author_id:
             raise ValidationError("素材未获改编许可，不能插入或修改")
         if transformed(layer):

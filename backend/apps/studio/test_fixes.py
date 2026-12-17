@@ -259,3 +259,120 @@ class GuardTests(StudioSetup, TestCase):
             ),
             1,
         )
+
+    def test_collaborator_no_remix_merge_rollback_and_guards(self):
+        head = self.first()
+        self.join()
+        aid = self.upload("artwork", photo(), self.b)
+        self.post(
+            self.b,
+            self.base + "/assets/" + aid + "/license",
+            {"region": "*", "commercial": True, "remix": False, "proof": "原创"},
+        )
+        layer = {
+            "id": "collab-bg",
+            "type": "image",
+            "asset": aid,
+            "anchor": [0.5, 0.5],
+            "fit": "cover",
+            "crop": [0, 0, 1, 1],
+        }
+        # Owner cannot directly insert collaborator's non-remixable asset.
+        owner_draft = self.studio(self.a)["draft"]
+        owner_draft["cff"]["layers"].insert(0, dict(layer))
+        self.save(self.a, owner_draft, status=400)
+
+        # Collaborator inserts unmodified asset in a proposal; owner merges it into main.
+        collab_draft = self.studio(self.b)["draft"]
+        collab_draft["cff"]["layers"].insert(0, dict(layer))
+        prop = self.submit(self.b, self.save(self.b, collab_draft), True)["id"]
+        merged = self.post(
+            self.a, f"proposals/{prop}/merge", {"expected_head": head}
+        )["id"]
+        current = self.studio(self.a)["current"]
+        self.assertEqual(current["id"], merged)
+        self.assertEqual(current["cff"]["layers"][0], layer)
+        self.assertEqual(
+            set(current["contributors"]),
+            {str(self.a.public_id), str(self.b.public_id)},
+        )
+
+        # Owner still cannot transform or modify collaborator's non-remixable asset.
+        owner_draft = self.studio(self.a)["draft"]
+        owner_draft["base"] = merged
+        owner_draft["cff"] = {
+            **current["cff"],
+            "layers": [
+                {**layer, "crop": [0, 0, 0.5, 0.5]},
+                *current["cff"]["layers"][1:],
+            ],
+        }
+        self.save(self.a, owner_draft, status=400)
+        owner_draft["cff"]["layers"][0] = {**layer, "fit": "contain"}
+        self.save(self.a, owner_draft, status=400)
+
+        # Cross-platform reuse remains blocked for both owner and collaborator.
+        for user in (self.a, self.b):
+            apple = self.studio(user, "apple")["draft"]
+            apple["cff"]["layers"].insert(0, dict(layer))
+            self.save(user, apple, status=400)
+            apple["source"] = merged
+            self.save(user, apple, status=400)
+
+        # Owner removes collaborator's layer in a later main revision, then rolls back.
+        owner_draft = self.studio(self.a)["draft"]
+        owner_draft["base"] = merged
+        owner_draft["cff"] = {
+            **current["cff"],
+            "layers": current["cff"]["layers"][1:],
+        }
+        removed = self.submit(self.a, self.save(self.a, owner_draft))["id"]
+
+        # Without a same-variant source, owner cannot directly re-insert the asset.
+        reinsert = self.studio(self.a)["draft"]
+        reinsert["cff"]["layers"].insert(0, dict(layer))
+        self.save(self.a, reinsert, status=400)
+
+        # Rolling back to the revision containing collaborator's asset succeeds.
+        rolled = self.post(
+            self.a, f"revisions/{merged}/rollback", {"expected_head": removed}
+        )["id"]
+        restored = self.studio(self.a)["current"]
+        self.assertEqual(restored["id"], rolled)
+        self.assertEqual(restored["cff"]["layers"][0], layer)
+
+    def test_quota_utc_day_range(self):
+        from .models import Task
+
+        day = now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+        def create_task(author, kind, state, created):
+            task = Task.objects.create(
+                project=self.project,
+                author=author,
+                kind=kind,
+                state=state,
+                payload={"prompt": "sea"},
+            )
+            Task.objects.filter(pk=task.pk).update(created=created)
+            return task
+
+        # Counted: today's non-failed preview/upscale tasks for self.a.
+        create_task(self.a, "preview", "done", day)
+        create_task(self.a, "upscale", "queued", day + timedelta(hours=12))
+        create_task(
+            self.a,
+            "preview",
+            "review",
+            day + timedelta(hours=23, minutes=59, seconds=59),
+        )
+        # Ignored: failed, non-generation kind, other user, yesterday, and tomorrow.
+        create_task(self.a, "preview", "failed", day + timedelta(hours=6))
+        create_task(self.a, "check", "done", day + timedelta(hours=6))
+        create_task(self.b, "preview", "done", day + timedelta(hours=1))
+        create_task(self.a, "preview", "done", day - timedelta(microseconds=1))
+        create_task(self.a, "upscale", "done", day - timedelta(days=1))
+        create_task(self.a, "preview", "done", day + timedelta(days=1))
+
+        self.assertEqual(jobs.quota(self.a), 17)
+        self.assertEqual(jobs.quota(self.b), 19)

@@ -40,9 +40,13 @@ def info(job):
 
 
 def quota(user):
+    day = now().replace(hour=0, minute=0, second=0, microsecond=0)
     used = (
         Task.objects.filter(
-            author=user, created__date=now().date(), kind__in=["preview", "upscale"]
+            author=user,
+            created__gte=day,
+            created__lt=day + timedelta(days=1),
+            kind__in=["preview", "upscale"],
         )
         .exclude(state="failed")
         .count()
