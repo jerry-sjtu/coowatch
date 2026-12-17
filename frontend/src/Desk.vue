@@ -50,6 +50,7 @@ type Line = {
   sold_at: string;
   net_minor: number;
   status: string;
+  can_dismiss: boolean;
   hold_batch: string | null;
   reason: string;
   snapshot: string | null;
@@ -194,9 +195,9 @@ function pick(event: Event) {
       }).decode(await file.arrayBuffer());
     });
 }
-function review(b: Preview, l: Line, accept: boolean, resume = false) {
+function review(b: Preview, l: Line, accept: boolean, resume = false, dismiss = false) {
   const reason = prompt(
-    resume
+    dismiss ? "仅当原入账正确、当前行系错报时排除。填写渠道更正依据，操作将保留原始报表。" : resume
       ? "填写恢复复核依据"
       : accept
         ? "已核对原件及解析摘要，填写复核依据"
@@ -209,7 +210,7 @@ function review(b: Preview, l: Line, accept: boolean, resume = false) {
       category: l.category,
       original: accept && l.net_minor<0 ? l.original : undefined,
       return_fee: l.fee ? l.fee==="yes" : undefined,
-      resume,
+      resume, dismiss,
       reference: l.reference,
       reason,
       accept,
@@ -416,7 +417,7 @@ onMounted(() => run(refresh));
         </h2>
         <p>
           {{ batch.currency }} 最小单位 · 原始 {{ batch.total }} / 已入账
-          {{ batch.posted }} / 重复 {{ batch.duplicates }} / 待核对
+          {{ batch.posted }} / 重复或已排除 {{ batch.duplicates }} / 待核对
           {{ batch.pending }}
         </p>
         <small
@@ -434,7 +435,7 @@ onMounted(() => run(refresh));
           </div>
           <small>{{ l.snapshot }}</small>
           <div v-if="l.posting">入账编号 {{ l.posting }} <span v-if="l.original"> · 冲销 {{ l.original }}</span></div>
-          <div v-if="batch.review && !l.posting && l.net_minor < 0 && l.status !== '已暂缓'">
+          <div v-if="batch.review && !l.posting && l.status !== '已排除错报' && l.net_minor < 0 && l.status !== '已暂缓'">
             <input v-model.trim="l.original" placeholder="原销售入账编号（UUID）" />
             <select v-model="l.fee" aria-label="退款协议">
               <option :value="undefined" disabled>核实退款协议</option>
@@ -442,14 +443,15 @@ onMounted(() => run(refresh));
               <option value="no">按协议不退服务费</option>
             </select>
           </div>
-          <select v-if="batch.review && !l.posting && l.net_minor > 0" v-model="l.category" aria-label="销售口径">
+          <select v-if="batch.review && !l.posting && l.status !== '已排除错报' && l.net_minor > 0" v-model="l.category" aria-label="销售口径">
             <option :value="undefined">未知（不计销量）</option>
             <option value="order">已核实外部付费订单</option>
             <option value="aggregate">外部销量汇总</option>
             <option value="self">自购</option>
             <option value="internal">内部测试</option>
           </select>
-          <nav v-if="batch.review && l.status !== '已入账'">
+          <nav v-if="batch.review && l.status !== '已排除错报' && l.status !== '已入账'">
+            <button v-if="l.can_dismiss" :disabled="busy" @click="review(batch,l,false,false,true)">核实并排除错报</button>
             <button
               v-if="l.status === '来源已暂缓' && l.hold_batch"
               :disabled="busy"

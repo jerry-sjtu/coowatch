@@ -1,7 +1,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from django.db.models import Sum
+from django.db.models import Count, F, Prefetch, Sum
 from django.utils.timezone import now
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -12,21 +12,54 @@ from apps.catalog.models import Submission
 from apps.catalog.public import active
 from apps.catalog.publishing import document, eligible
 from apps.projects.models import Project
+from apps.releases.models import DeviceTest
 from apps.studio.design import uid
-from apps.studio.models import Proposal, Revision
+from apps.studio.models import Proposal, Reference, Revision, Signer
 
 from .models import Interview, Observation, Posting, Settlement
 from .views import SETTLEMENT_ZONE, period_of, reviewer
 
 
-def collaborative(sub):
-    snap = sub.snapshot
-    contributors = snap.inspection.revision.contributors.all()
-    return (
-        snap.signer_set.filter(
-            user__in=contributors, signed_at__isnull=False, digest=snap.digest
-        ).count()
-        >= 2
+def collaborative_snapshots(ids):
+    return set(
+        Signer.objects.filter(
+            snapshot_id__in=ids,
+            signed_at__isnull=False,
+            digest=F("snapshot__digest"),
+            user_id=F("snapshot__inspection__revision__contributors"),
+        )
+        .values("snapshot_id")
+        .annotate(n=Count("user_id", distinct=True))
+        .filter(n__gte=2)
+        .values_list("snapshot_id", flat=True)
+    )
+
+
+def live_submissions():
+    return list(
+        active()
+        .select_related("publisher__project", "snapshot__inspection__revision")
+        .prefetch_related(
+            Prefetch("publisher__project__dispute_set", to_attr="report_disputes"),
+            Prefetch("publisher__project__member_set", to_attr="report_members"),
+            Prefetch(
+                "snapshot__inspection__release__tests",
+                queryset=DeviceTest.objects.select_related("photo").order_by(
+                    "-tested_at", "-id"
+                ),
+                to_attr="report_tests",
+            ),
+            Prefetch(
+                "snapshot__signer_set",
+                queryset=Signer.objects.select_related("user"),
+                to_attr="report_signers",
+            ),
+            Prefetch(
+                "snapshot__inspection__revision__reference_set",
+                queryset=Reference.objects.select_related("asset__license"),
+                to_attr="report_refs",
+            ),
+        )
     )
 
 
@@ -41,11 +74,7 @@ def metrics(request):
     except (ValueError, OverflowError):
         raise ValidationError("账期格式 YYYY-MM")
     window = dict(created__gte=start, created__lt=end)
-    live = {
-        x.publisher.project_id
-        for x in active()
-        if eligible(x.snapshot, x.publisher) and collaborative(x)
-    }
+    current = live_submissions()
     paid = set()
     orders = aggregates = unknown = 0
     income = defaultdict(int)
@@ -55,6 +84,14 @@ def metrics(request):
         .select_related("submission__publisher", "line__batch", "original")
         .annotate(delta=Sum("refunds__line__net_minor"))
     )
+    joint = collaborative_snapshots(
+        {s.snapshot_id for s in current} | {r.submission.snapshot_id for r in rows}
+    )
+    live = {
+        s.publisher.project_id
+        for s in current
+        if s.snapshot_id in joint and eligible(s.snapshot, s.publisher)
+    }
     for row in rows:
         project = row.submission.publisher.project_id
         if row.original_id and row.original.category in ("internal", "self"):
@@ -67,7 +104,7 @@ def metrics(request):
             continue
         orders += int(row.category == "order")
         aggregates += int(row.category == "aggregate")
-        if collaborative(row.submission):
+        if row.submission.snapshot_id in joint:
             paid.add(project)
     devices = defaultdict(lambda: dict(views=0, starts=0, replies=0, success=0))
     for visit in Observation.objects.filter(**window).select_related(
@@ -80,35 +117,36 @@ def metrics(request):
         item["replies"] += int(visit.success is not None)
         item["success"] += int(visit.success is True)
     first = {}
-    saved = 0
-    for event in Audit.objects.filter(
-        action="projects.project.create", at__lt=end
-    ).order_by("at", "pk"):
-        if event.actor_id in first:
-            continue
-        first[event.actor_id] = event.at
-        if event.at >= start and (
-            Audit.objects.filter(
-                action="preview.saved",
-                actor_id=event.actor_id,
-                target=event.target,
-                at__gte=event.at,
-                at__lte=event.at + timedelta(hours=24),
-            ).exists()
-            or Revision.objects.filter(
-                author_id=event.actor_id,
-                variant__project__public_id=event.target,
-                created__gte=event.at,
-                created__lte=event.at + timedelta(hours=24),
-            ).exists()
-        ):
-            saved += 1
+    saved = set()
+    for actor, at, target in (
+        Audit.objects.filter(action="projects.project.create", at__lt=end)
+        .order_by("at", "pk")
+        .values_list("actor_id", "at", "target")
+    ):
+        first.setdefault(actor, (at, target))
+    cohort = {actor: info for actor, info in first.items() if info[0] >= start}
+    previews = Audit.objects.filter(
+        action="preview.saved", at__gte=start, at__lt=end + timedelta(days=1)
+    ).values_list("actor_id", "at", "target")
+    revisions = Revision.objects.filter(
+        created__gte=start, created__lt=end + timedelta(days=1)
+    ).values_list("author_id", "created", "variant__project__public_id")
+    for events in (previews, revisions):
+        for actor, at, target in events:
+            if actor in cohort:
+                created, project = cohort[actor]
+                if project == str(target) and created <= at <= created + timedelta(
+                    days=1
+                ):
+                    saved.add(actor)
+    minutes = defaultdict(int)
     contributions = defaultdict(set)
     for revision in (
         Revision.objects.filter(main=True, **window)
         .prefetch_related("contributors")
         .select_related("variant")
     ):
+        minutes[revision.variant.project_id] += revision.minutes
         for person in revision.contributors.all():
             if not person.is_staff:
                 contributions[person.pk].add(revision.variant.project_id)
@@ -148,8 +186,8 @@ def metrics(request):
             received=Settlement.objects.filter(
                 received__gte=start, received__lt=end
             ).count(),
-            first=sum(t >= start for t in first.values()),
-            saved=saved,
+            first=len(cohort),
+            saved=len(saved),
             merged=Proposal.objects.filter(
                 state="merged", decision__created__gte=start, decision__created__lt=end
             ).count(),
@@ -169,10 +207,7 @@ def metrics(request):
                         dict(id=uid(m.user), name=m.user.first_name)
                         for m in p.member_set.all()
                     ],
-                    minutes=Revision.objects.filter(
-                        variant__project=p, main=True, **window
-                    ).aggregate(t=Sum("minutes"))["t"]
-                    or 0,
+                    minutes=minutes[p.pk],
                     money=[
                         dict(currency=c, net=income[p.pk, c], cost=costs[p.pk, c])
                         for pid, c in sorted(set(income) | set(costs))

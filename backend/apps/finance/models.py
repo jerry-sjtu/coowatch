@@ -22,6 +22,7 @@ class Batch(Entry):
 
 
 class SourceLine(Entry):
+    dismissed = m.BooleanField(default=False)
     batch = m.ForeignKey(Batch, on_delete=m.PROTECT, related_name="lines")
     number = m.PositiveIntegerField()
     source = m.CharField(max_length=100, blank=True, db_index=True)
@@ -103,3 +104,14 @@ class Observation(Entry):
     submission = m.ForeignKey("catalog.Submission", on_delete=m.PROTECT)
     started = m.BooleanField(default=False)
     success = m.BooleanField(null=True)
+
+
+class SettlementEvent(Entry):
+    """Immutable response and evidence for one successful settlement transition."""
+
+    settlement = m.ForeignKey(Settlement, on_delete=m.PROTECT)
+    actor = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT)
+    action = m.CharField(max_length=16)
+    amount = m.PositiveBigIntegerField()
+    state = m.CharField(max_length=12)
+    reason = m.CharField(max_length=300, blank=True)

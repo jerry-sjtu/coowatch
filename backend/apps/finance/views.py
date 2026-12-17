@@ -148,6 +148,7 @@ class Reconciliation:
             Q(batch__period=batch.period) | Q(sold_at__gte=start, sold_at__lt=end),
             batch__publisher=batch.publisher,
             batch__simulation=batch.simulation,
+            dismissed=False,
         )
         fields = ("external_id", "region", "sold_at", "net_minor", "batch__currency")
         self.signatures = defaultdict(set)
@@ -270,6 +271,9 @@ def preview(b, user):
         if hasattr(row, "posting"):
             sub, status = row.posting.submission, "已入账"
             posted += row.net_minor
+        elif row.dismissed:
+            sub, status = None, "已排除错报"
+            duplicates += row.net_minor
         elif row.held:
             sub, status = None, "已暂缓"
         else:
@@ -278,7 +282,7 @@ def preview(b, user):
                 sub, status = None, "重复"
             if status == "重复":
                 duplicates += row.net_minor
-        if not row.held:
+        if not row.held and not row.dismissed:
             seen.add(row.source)
         lines.append(
             {
@@ -294,6 +298,13 @@ def preview(b, user):
                 "sold_at": row.sold_at,
                 "net_minor": row.net_minor,
                 "status": status,
+                "can_dismiss": bool(
+                    row.source
+                    and not row.dismissed
+                    and not row.held
+                    and not hasattr(row, "posting")
+                    and context.posted[row.source] - {signature(row, b.currency)}
+                ),
                 "hold_batch": context.hold_origin(row, row.source),
                 "reason": row.reason,
                 "snapshot": uid(sub.snapshot) if sub else None,
@@ -395,6 +406,7 @@ def detail(request, id):
 
 
 class Decision(s.Serializer):
+    dismiss = s.BooleanField(default=False)
     original = s.UUIDField(required=False)
     return_fee = s.JSONField(required=False)
     category = s.ChoiceField(
@@ -433,7 +445,26 @@ def review(request, id):
     row = get_object_or_404(b.lines.select_for_update(), public_id=data["line"])
     if hasattr(row, "posting"):
         return Response(preview(b, request.user))
-    if data["resume"]:
+    if row.dismissed:
+        raise Conflict("已排除的错报不可重复处理")
+    if data["dismiss"]:
+        if data["accept"] or data["resume"] or row.held or not row.source:
+            raise Conflict("仅可单独排除未暂缓的冲突来源")
+        existing = (
+            Posting.objects.select_related("line__batch")
+            .filter(source_key=key(b, row.source))
+            .first()
+        )
+        if (
+            not existing
+            or existing.line.batch.author_id == request.user.pk
+            or signature(existing.line, existing.line.batch.currency)
+            == signature(row, b.currency)
+        ):
+            raise Conflict("请由独立复核员核对已入账来源")
+        row.dismissed = True
+        audit(request, "finance.dismiss", uid(row))
+    elif data["resume"]:
         if not row.held:
             raise Conflict("该行未暂缓")
         row.held = False

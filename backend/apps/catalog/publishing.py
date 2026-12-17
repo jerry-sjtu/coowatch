@@ -43,10 +43,35 @@ def eligible(snapshot, publisher):
     check = snapshot.inspection
     r = check.release
     d = document(snapshot)
-    test = evidence(r)
+    if hasattr(snapshot, "report_signers"):
+        project = publisher.project
+        frozen = any(case.closed is None for case in project.report_disputes)
+        allowed = (
+            publisher.enabled
+            and publisher.user.is_active
+            and any(m.user_id == publisher.user_id for m in project.report_members)
+        )
+        test = next(iter(r.report_tests), None)
+        signed = {
+            uid(x.user)
+            for x in snapshot.report_signers
+            if x.signed_at and x.digest == snapshot.digest
+        }
+        refs = check.revision.report_refs
+    else:
+        frozen = publisher.project.frozen
+        allowed = authorized(publisher)
+        test = evidence(r)
+        signed = {
+            str(u)
+            for u in snapshot.signer_set.filter(
+                signed_at__isnull=False, digest=snapshot.digest
+            ).values_list("user__public_id", flat=True)
+        }
+        refs = check.revision.reference_set.select_related("asset__license")
     if (
-        publisher.project.frozen
-        or not authorized(publisher)
+        frozen
+        or not allowed
         or publisher.name != d["publisher"]
         or publisher.project_id != r.project_id
         or publisher.platform != r.platform
@@ -60,17 +85,11 @@ def eligible(snapshot, publisher):
         or test.photo.state != "ready"
         or test.photo.digest != d["photo"]
         or (r.platform == "apple" and (d["price_minor"] or not test.phone_os))
-        or {
-            str(u)
-            for u in snapshot.signer_set.filter(
-                signed_at__isnull=False, digest=snapshot.digest
-            ).values_list("user__public_id", flat=True)
-        }
-        != {a["id"] for a in d["authors"]}
+        or signed != {a["id"] for a in d["authors"]}
     ):
         return False
     # An existing listing stays live during new drafts and re-signing.
-    for ref in check.revision.reference_set.select_related("asset__license"):
+    for ref in refs:
         a = ref.asset
         if a.state != "ready" or not hasattr(a, "license"):
             return False

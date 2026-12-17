@@ -13,12 +13,14 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from apps.accounts.views import audit
+from apps.catalog.models import PublisherLock
 from apps.catalog.publishing import document, operator
 from apps.projects.models import Project
 from apps.studio.design import sha, uid
 from config.api import Conflict, validate, write_once
 
-from .models import Allocation, Dispute, Interview, Posting, Settlement
+from .conflicts import blocked_sales
+from .models import Allocation, Dispute, Interview, Posting, Settlement, SettlementEvent
 from .views import reviewer
 
 
@@ -78,7 +80,10 @@ def ledger(user):
     if recipient(user, "platform"):
         parties.append("platform")
     return Allocation.objects.filter(
-        Q(party__in=parties) | Q(posting__line__batch__author=user),
+        Q(party__in=parties)
+        | Q(
+            posting__line__batch__author=user, posting__submission__publisher__user=user
+        ),
         posting__line__batch__simulation=False,
         posting__original=None,
         amount__gt=0,
@@ -114,6 +119,7 @@ def operations(request):
         .defer("settlement__proof")
         .order_by("-id")
     )
+    blocked = blocked_sales(a.posting for a in rows)
     for a in rows:
         post = a.posting
         batch = post.line.batch
@@ -135,7 +141,9 @@ def operations(request):
                 paid=payment.amount if payment and payment.paid else 0,
                 state=payment.state if payment else "confirmed",
                 frozen=project.pk in frozen,
-                can_pay=batch.author_id == user.pk,
+                conflict=post.pk in blocked,
+                authorized=payment.amount if payment else None,
+                can_pay=batch.author_id == user.pk == post.submission.publisher.user_id,
                 can_receive=recipient(user, a.party),
                 posting=uid(post),
                 source=post.reference,
@@ -172,8 +180,11 @@ def operations(request):
 
 
 class Payment(s.Serializer):
-    action = s.ChoiceField(choices=["prepare", "pay", "receive"])
+    action = s.ChoiceField(
+        choices=["prepare", "pay", "receive", "confirm_paid", "confirm_unpaid"]
+    )
     amount = s.IntegerField(min_value=1)
+    reason = s.CharField(max_length=300, required=False)
     proof = s.CharField(max_length=1400000, required=False)
 
 
@@ -201,42 +212,75 @@ def payment(request, id):
     project = Project.objects.select_for_update().get(
         pk=a.posting.submission.publisher.project_id
     )
-    Posting.objects.select_for_update().get(pk=a.posting_id)
+    # Same issuer lock and ordering as imports and reversals.
+    PublisherLock.acquire(a.posting.line.batch.publisher)
+    post = Posting.objects.select_for_update().get(pk=a.posting_id)
     a = Allocation.objects.select_for_update().get(pk=a.pk)
-    if project.frozen:
-        raise Conflict("权属争议中，暂停结算")
-    record = Settlement.objects.select_for_update().filter(allocation=a).first()
     action = data["action"]
     if action == "receive":
         if not recipient(request.user, a.party):
             raise PermissionDenied()
-        if not record or record.state != "paid" or record.amount != data["amount"]:
-            raise Conflict("请核对实付记录")
-        record.state = "received"
-        record.received = now()
-    else:
-        if a.posting.line.batch.author_id != request.user.pk:
-            raise PermissionDenied()
+    elif not (
+        post.line.batch.author_id
+        == request.user.pk
+        == post.submission.publisher.user_id
+    ):
+        raise PermissionDenied()
+
+    def transition():
+        if project.frozen:
+            raise Conflict("权属争议中，暂停结算")
+        if blocked_sales([post]):
+            raise Conflict("来源冲突或暂缓，请先独立复核")
+        record = Settlement.objects.select_for_update().filter(allocation=a).first()
         due = a.amount + (a.refunds.aggregate(total=Sum("amount"))["total"] or 0)
-        if due != data["amount"]:
-            raise Conflict("金额已变化，请重新核对")
-        if action == "prepare" and not record:
-            record = Settlement(allocation=a, amount=due)
-        elif (
-            action == "pay"
-            and record
-            and record.state == "pending"
-            and record.amount == due
-        ):
-            record.proof = proof_bytes(data.get("proof", ""))
-            record.digest = sha(record.proof)
-            record.state = "paid"
-            record.paid = now()
+        amount = data["amount"]
+        if action == "prepare":
+            if amount != due or (record and record.state != "void"):
+                raise Conflict("请重新核对金额与结算状态")
+            record = record or Settlement(allocation=a)
+            record.amount = amount
+            record.state = "pending"
         else:
-            raise Conflict("结算状态已变化，请刷新")
-    record.save()
-    audit(request, "settlement." + action, uid(record))
-    return Response({"state": record.state})
+            expected = {
+                "pay": "pending",
+                "receive": "paid",
+                "confirm_paid": "reconcile",
+                "confirm_unpaid": "reconcile",
+            }
+            if (
+                not record
+                or record.state != expected[action]
+                or record.amount != amount
+            ):
+                raise Conflict("金额或结算状态已变化，请刷新")
+            if action == "receive":
+                record.state = "received"
+                record.received = now()
+            elif action == "confirm_unpaid":
+                if not data.get("reason"):
+                    raise s.ValidationError("请填写未转账核实依据")
+                record.state = "void"
+            else:
+                if action == "pay" and amount != due:
+                    raise Conflict("金额已变化，请重新核对")
+                record.proof = proof_bytes(data.get("proof", ""))
+                record.digest = sha(record.proof)
+                record.state = "paid"
+                record.paid = now()
+        record.save()
+        audit(request, "settlement." + action, uid(record))
+        return SettlementEvent.objects.create(
+            settlement=record,
+            actor=request.user,
+            action=action,
+            amount=amount,
+            state=record.state,
+            reason=data.get("reason", ""),
+        )
+
+    event = write_once(request, SettlementEvent, transition)
+    return Response({"state": event.state})
 
 
 @api_view(["GET"])

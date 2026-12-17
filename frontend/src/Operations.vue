@@ -5,7 +5,7 @@ type Project = {id:string;name:string;frozen:boolean};
 type Entry = {
   id:string; project:string; payer:string; period:string; currency:string;
   name:string; party:string; due:number; paid:number; state:string;
-  frozen:boolean; can_pay:boolean; can_receive:boolean; posting:string;
+  conflict:boolean; authorized:number|null; frozen:boolean; can_pay:boolean; can_receive:boolean; posting:string;
   source:string; batch:string; snapshot:string; digest:string; paid_at:string; received_at:string;
 };
 type Desk = {
@@ -24,7 +24,7 @@ type Metrics = {
 const desk=ref<Desk>(), stats=ref<Metrics>(), busy=ref(false), notice=ref("");
 const period=ref(""), project=ref(""), reason=ref(""), selected=ref("");
 const form=reactive({participant:"",notes:"",currency:"CNY",generation:0,storage:0,adaptation:0,support:0});
-const labels:Record<string,string>={confirmed:"已确认",pending:"待支付",paid:"已支付",received:"收款已确认"};
+const labels:Record<string,string>={reconcile:"退款待核对",void:"已核实未转账",confirmed:"已确认",pending:"待支付",paid:"已支付",received:"收款已确认"};
 const groups=computed(()=>Object.values((desk.value?.entries||[]).reduce((map,row)=>{
   const key=JSON.stringify([row.payer,row.party,row.currency,row.period]);
   (map[key]??=[]).push(row);
@@ -37,7 +37,14 @@ async function run(path?:string,data?:object){
   notice.value="";
   try{
     if(path){
-      await api(path,data);
+      if (path.endsWith("/settle")) {
+        // Retrying an identical payment must not create another transition.
+        // Do not persist the uploaded proof in browser storage.
+        const bytes = new TextEncoder().encode(JSON.stringify([path,data]));
+        const hash = await crypto.subtle.digest("SHA-256",bytes);
+        const key = Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,"0")).join("");
+        await api(path,data,key);
+      } else await api(path,data);
       notice.value="已记录";
       reason.value="";
       if(path.endsWith("interviews"))Object.assign(form,{notes:"",generation:0,storage:0,adaptation:0,support:0});
@@ -55,16 +62,19 @@ function close(id:string){
   if(evidence?.trim())run("disputes/"+id+"/resolve",{evidence});
 }
 function settle(row:Entry,action:string,proof?:string){
-  const amount=action==="receive"?row.paid:row.due;
+  const amount=action==="receive"?row.paid:action==="prepare"?row.due:row.authorized;
+  if(!amount)return;
+  const reason=action==="confirm_unpaid"?prompt("确认未发生线下转账。请填写核实依据，完成后才可按新金额付款。")?.trim():undefined;
+  if(action==="confirm_unpaid"&&!reason)return;
   if(confirm("核对 "+row.name+" · "+row.currency+" "+amount+"（最小单位）。此操作只登记线下结算。"))
-    run("allocations/"+row.id+"/settle",{action,amount,proof});
+    run("allocations/"+row.id+"/settle",{action,amount,proof,reason});
 }
 function upload(row:Entry,event:Event){
   const file=(event.target as HTMLInputElement).files?.[0];
   if(!file)return;
   if(file.size>1000000){notice.value="凭证限 1 MB";return;}
   const reader=new FileReader();
-  reader.onload=()=>settle(row,"pay",String(reader.result).split(",")[1]);
+  reader.onload=()=>settle(row,row.state==="reconcile"?"confirm_paid":"pay",String(reader.result).split(",")[1]);
   reader.readAsDataURL(file);
 }
 onMounted(()=>run());
@@ -95,15 +105,23 @@ onMounted(()=>run());
       <h3>{{g[0].period}} · {{g[0].payer}} → {{g[0].name}}</h3>
       {{g[0].currency}} · 净额 {{g.reduce((n,r)=>n+r.due,0)}} · 已付 {{g.reduce((n,r)=>n+r.paid,0)}}
       <section v-for="r in g" :key="r.id">
-        <b>{{r.project}} · {{r.frozen?'冻结中 · ':''}}{{!r.due&&!r.paid?'已全退':labels[r.state]}} · {{r.due}}</b>
+        <b>{{r.project}} · {{r.frozen?'冻结中 · ':''}}{{r.state!=='reconcile'&&!r.due&&!r.paid?'已全退':labels[r.state]}} · {{r.due}}</b>
         <p v-if="r.paid>r.due">已付后退款，需线下核对追回 {{r.paid-r.due}}</p>
         <details><summary>来源与凭证</summary>
           收款人 {{r.party}} · 批次 {{r.batch}} / {{r.source}} · 入账 {{r.posting}} · 快照 {{r.snapshot}}
           <p v-if="r.paid">实付 {{r.paid}} · {{r.paid_at}} {{r.received_at}}<br/>
           <a :href="'/api/v1/allocations/'+r.id+'/proof'" target="_blank" rel="noopener">查看凭证</a> SHA-256 {{r.digest}}</p>
         </details>
-        <nav v-if="!r.frozen">
-          <button v-if="r.can_pay && r.due && r.state==='confirmed'" :disabled="busy" @click="settle(r,'prepare')">转待支付</button>
+        <p v-if="r.conflict">来源金额或信息冲突，或来源已暂缓。结算暂停，请联系复核员。</p>
+        <p v-if="r.state==='reconcile'">原待支付 {{r.authorized}}，退款后净额 {{r.due}}。请先核实原转账，切勿重复付款。</p>
+        <nav v-if="!r.frozen && !r.conflict">
+          <template v-if="r.can_pay && r.state==='reconcile'">
+            <label>已按原金额转账，补传脱敏凭证
+              <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="upload(r,$event)"/>
+            </label>
+            <button :disabled="busy" @click="settle(r,'confirm_unpaid')">核实未转账</button>
+          </template>
+          <button v-if="r.can_pay && r.due && (r.state==='confirmed'||r.state==='void')" :disabled="busy" @click="settle(r,'prepare')">转待支付</button>
           <label v-if="r.can_pay && r.state==='pending'">已线下付款，上传脱敏凭证
             <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="upload(r,$event)"/>
           </label>

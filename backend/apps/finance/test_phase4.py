@@ -5,15 +5,16 @@ from io import StringIO
 from threading import Barrier
 
 from django.core.management import CommandError, call_command
-from django.db import connections
+from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
 
 from apps.catalog.tests import Pilot
 from apps.releases.tests import photo
 from apps.studio.design import uid
 
-from .models import Allocation, Posting, Settlement
+from .models import Allocation, Batch, Posting, Settlement, SettlementEvent
 from .refunds import split
 from .views import HEADER, period_of
 
@@ -94,7 +95,13 @@ class PhaseFour(Pilot, TestCase):
         settle = path + "settle"
         self.post(self.a, settle, dict(action="prepare", amount=320))
         self.book(-100, "partial", sale)
-        self.assertFalse(Settlement.objects.exists())
+        self.assertEqual(Settlement.objects.get().state, "reconcile")
+        self.post(self.a, settle, dict(action="prepare", amount=288), 409)
+        self.post(
+            self.a,
+            settle,
+            dict(action="confirm_unpaid", amount=320, reason="银行核对未付"),
+        )
         self.post(self.a, settle, dict(action="prepare", amount=288))
         payload = dict(action="pay", amount=288, proof=b64encode(photo()).decode())
         case = self.post(
@@ -121,6 +128,154 @@ class PhaseFour(Pilot, TestCase):
         self.post(self.b, settle, dict(action="receive", amount=288))
         self.book(-900, "rest", sale)
         self.assertEqual(Settlement.objects.get().amount, 288)
+
+    def test_transfer_before_refund_and_retries(self):
+        sale = self.sale()
+        row = Allocation.objects.get(party=uid(self.b))
+        path = f"allocations/{uid(row)}/settle"
+        prepare = dict(action="prepare", amount=320)
+        self.post(self.a, path, prepare, key="request-1")
+        self.book(-100, "partial", sale)
+        self.assertEqual(
+            self.post(self.a, path, prepare, key="request-1")["state"], "pending"
+        )
+        self.assertEqual(Settlement.objects.get().state, "reconcile")
+        self.post(
+            self.a, path, dict(action="prepare", amount=288), 409, key="request-1"
+        )
+        paid = dict(
+            action="confirm_paid", amount=320, proof=b64encode(photo()).decode()
+        )
+        self.post(self.b, path, paid, 403)
+        self.post(self.a, path, dict(paid, action="pay"), 409)
+        self.post(self.a, path, paid, key="transfer")
+        self.post(self.b, path, dict(action="receive", amount=320), key="receipt")
+        self.assertEqual(
+            self.post(self.a, path, paid, key="transfer"), {"state": "paid"}
+        )
+        self.post(self.a, path, dict(paid, amount=288), 409, key="transfer")
+        self.assertEqual(SettlementEvent.objects.count(), 3)
+        self.assertEqual(Settlement.objects.get().state, "received")
+        entry = self.clients[self.b].get("/api/v1/operations").json()["entries"][0]
+        self.assertEqual((entry["paid"], entry["due"]), (320, 288))
+        self.assertEqual(
+            self.post(self.b, path, dict(action="receive", amount=320), key="receipt")[
+                "state"
+            ],
+            "received",
+        )
+        out = StringIO()
+        call_command("verify_restore", stdout=out)
+        import json
+
+        original = json.loads(out.getvalue())["sha256"]
+        Settlement.objects.update(received=now() + timedelta(hours=2))
+        with self.assertRaises(CommandError):
+            call_command("verify_restore", expect=original, stdout=StringIO())
+
+    def test_conflict_freezes_only_related_sale(self):
+        self.sale()
+        self.book(1000, "other")
+
+        def path(ref):
+            a = Allocation.objects.get(party=uid(self.b), posting__reference=ref)
+            return f"allocations/{uid(a)}/settle"
+
+        args = dict(action="prepare", amount=320)
+        pay = dict(action="pay", amount=320, proof=b64encode(photo()).decode())
+        self.post(self.a, path("sale"), args)
+        batch = self.post(
+            self.a,
+            "imports",
+            dict(
+                publisher="设计师",
+                period=period_of(self.date),
+                currency="CNY",
+                simulation=False,
+                csv=HEADER + f"\nsale,HW001,CN,{self.date.isoformat()},500",
+            ),
+        )
+        self.post(self.a, path("sale"), pay, 409)
+        self.post(self.a, path("other"), args)
+        self.assertEqual(
+            sum(
+                e["conflict"]
+                for e in self.clients[self.b]
+                .get("/api/v1/operations")
+                .json()["entries"]
+            ),
+            1,
+        )
+        decision = dict(
+            line=batch["lines"][0]["id"],
+            accept=False,
+            dismiss=True,
+            snapshot=None,
+            reason="核验渠道更正回执",
+            digest=batch["digest"],
+            file_hash=batch["file_hash"],
+        )
+        review = f"imports/{batch['id']}/review"
+        self.post(self.a, review, decision, 403)
+        result = self.post(self.c, review, decision)
+        self.assertEqual(result["lines"][0]["status"], "已排除错报")
+        self.post(self.c, review, dict(decision, dismiss=False, accept=True), 409)
+        self.post(self.a, path("sale"), pay, key="pay")
+        self.assertEqual(
+            self.post(self.a, path("sale"), pay, key="pay"), {"state": "paid"}
+        )
+
+    def test_conflicting_refund_blocks_prepare(self):
+        sale = self.sale()
+        self.book(-100, "partial", sale)
+        self.book(-200, "partial", sale, status=409)
+        a = Allocation.objects.get(party=uid(self.b), original=None)
+        self.post(
+            self.a,
+            f"allocations/{uid(a)}/settle",
+            dict(action="prepare", amount=288),
+            409,
+        )
+
+    def test_restore_payer_change(self):
+        self.sale()
+        a = Allocation.objects.get(party=uid(self.b))
+        path = f"allocations/{uid(a)}/"
+        self.post(self.a, path + "settle", dict(action="prepare", amount=320))
+        self.post(
+            self.a,
+            path + "settle",
+            dict(action="pay", amount=320, proof=b64encode(photo()).decode()),
+        )
+        Batch.objects.update(author=self.c)
+        self.assertEqual(
+            self.clients[self.c].get("/api/v1/" + path + "proof").status_code, 404
+        )
+        with self.assertRaises(CommandError):
+            call_command("verify_restore", stdout=StringIO())
+
+    def test_metrics_query_count(self):
+        self.sale()
+        self.sub.snapshot.inspection.revision.contributors.add(self.a, self.b)
+
+        def count(n):
+            with CaptureQueriesContext(connection) as queries:
+                result = (
+                    self.clients[self.c]
+                    .get("/api/v1/metrics", {"period": period_of(self.date)})
+                    .json()
+                )
+            self.assertEqual(
+                (result["orders"], result["live"], result["paid"]), (n, 1, 1)
+            )
+            return len(queries)
+
+        before = count(1)
+        for i in range(9):
+            self.book(1000, "order" + str(i))
+        after = count(10)
+        print("metrics queries (1,10)", before, after)
+        self.assertEqual(before, after)
 
     def test_apple(self):
         sub = self.candidate(apple=True)

@@ -95,9 +95,9 @@ def reverse(batch, row, data, source_key):
             for k, v in amounts.items()
         ]
     )
-    # Invalidate pending authorizations. Paid evidence remains immutable.
+    # A transfer may already have occurred before proof was uploaded.
     Settlement.objects.filter(
         allocation_id__in=[originals[k].pk for k, v in amounts.items() if v],
         state="pending",
-    ).delete()
+    ).update(state="reconcile")
     return refund

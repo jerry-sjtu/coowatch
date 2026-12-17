@@ -10,7 +10,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from apps.assets.models import Asset
 from apps.catalog.models import Listing, Submission
 from apps.catalog.publishing import document
-from apps.finance.models import Batch, Dispute, Posting, Settlement
+from apps.finance.models import Batch, Dispute, Posting, Settlement, SettlementEvent
 from apps.finance.views import digest, distribute, key
 from apps.studio.design import canonical, sha, uid
 from apps.studio.models import Snapshot
@@ -87,18 +87,40 @@ class Command(BaseCommand):
                 sub,
                 (sub.state == "live") == (sub.listing.live_id == sub.pk),
                 uid(sub.snapshot),
+                uid(sub.publisher),
+                uid(sub.publisher.user),
+                uid(sub.reviewer),
                 sub.state,
                 sub.channel_start,
                 sub.channel_end,
             )
         for b in Batch.objects.order_by("public_id"):
-            check(b, digest(b, b.lines.order_by("number")) == b.digest, b.digest)
+            lines = list(b.lines.select_related("reviewer").order_by("number"))
+            check(
+                b,
+                digest(b, lines) == b.digest,
+                b.digest,
+                uid(b.author),
+                [
+                    (uid(row), uid(row.reviewer), row.reason, row.held, row.dismissed)
+                    for row in lines
+                ],
+            )
         for post in Posting.objects.order_by("public_id"):
             line = post.line
             batch = line.batch
-            amounts = {a.party: a.amount for a in post.allocations.all()}
+            allocations = list(
+                post.allocations.select_related("original").order_by("public_id")
+            )
+            amounts = {a.party: a.amount for a in allocations}
             valid = (
                 sum(amounts.values()) == line.net_minor
+                and batch.author_id == post.submission.publisher.user_id
+                and batch.publisher == post.submission.publisher.name
+                and line.reviewer_id is not None
+                and line.reviewer_id != batch.author_id
+                and not line.held
+                and not line.dismissed
                 and key(batch, post.reference) == post.source_key
             )
             if post.original_id:
@@ -127,6 +149,10 @@ class Command(BaseCommand):
                 post,
                 valid,
                 post.source_key,
+                uid(line),
+                uid(batch),
+                uid(line.reviewer),
+                [(uid(a), a.party, a.amount, uid(a.original)) for a in allocations],
                 uid(post.submission),
                 uid(post.original),
                 amounts,
@@ -139,17 +165,48 @@ class Command(BaseCommand):
         for payment in Settlement.objects.order_by("public_id"):
             check(
                 payment,
-                not payment.paid or sha(bytes(payment.proof)) == payment.digest,
+                not payment.allocation.original_id
+                and not payment.allocation.posting.line.batch.simulation
+                and payment.state
+                in ("pending", "reconcile", "void", "paid", "received")
+                and bool(payment.received) == (payment.state == "received")
+                and bool(payment.paid) == (payment.state in ("paid", "received"))
+                and (
+                    not payment.paid
+                    or (
+                        bool(payment.proof)
+                        and sha(bytes(payment.proof)) == payment.digest
+                    )
+                ),
+                payment.paid,
+                payment.received,
+                payment.created,
+                uid(payment.allocation.posting.line.batch.author),
+                payment.allocation.party,
                 uid(payment.allocation),
                 payment.amount,
                 payment.digest,
                 payment.state,
+            )
+        for event in SettlementEvent.objects.order_by("public_id"):
+            check(
+                event,
+                True,
+                uid(event.settlement),
+                uid(event.actor),
+                event.created,
+                event.action,
+                event.amount,
+                event.state,
+                event.reason,
             )
         for case in Dispute.objects.order_by("public_id"):
             check(
                 case,
                 True,
                 uid(case.project),
+                uid(case.author),
+                uid(case.resolver),
                 case.evidence,
                 case.resolution,
                 case.closed,
