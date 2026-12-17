@@ -40,9 +40,16 @@ async function observe(event: string) {
   if (!submission) return;
   try {
     if (event==="detail") await api("me");
-    const result = await api<{visit?:string}>(path+"/observe", {submission,event,visit:visit.value||undefined});
+    const result = await api<{visit?:string}>(
+      path+"/observe",
+      {submission,event,visit:visit.value||undefined},
+      undefined,
+      undefined,
+      "POST",
+      event==="start"?{keepalive:true}:undefined,
+    );
     if (current.value?.id!==submission) return;
-    if (event==="detail") visit.value=result.visit || "";
+    if (event==="detail") visit.value=result?.visit || "";
     else if(event==="start") started.value=true;
     else reported.value=true;
   } catch {

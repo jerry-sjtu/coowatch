@@ -242,6 +242,7 @@ onMounted(() => run(refresh));
     <nav>
       <button
         v-for="(name, i) in tabs"
+        :key="name"
         :class="{ primary: tab === i }"
         :disabled="busy"
         @click="
@@ -367,7 +368,7 @@ onMounted(() => run(refresh));
         </p>
         <form @submit.prevent="upload">
           <select v-model="form.publisher" aria-label="发行主体">
-            <option v-for="p in imports.publishers">{{ p }}</option>
+            <option v-for="p in imports.publishers" :key="p">{{ p }}</option>
           </select>
           <input
             required
@@ -405,7 +406,7 @@ onMounted(() => run(refresh));
         @change="open(($event.target as HTMLSelectElement).value)"
       >
         <option value="" disabled>选择批次</option>
-        <option v-for="b in imports.batches" :value="b.id">
+        <option v-for="b in imports.batches" :key="b.id" :value="b.id">
           {{ b.simulation ? "模拟" : "正式" }} · {{ b.publisher }} ·
           {{ b.period }} {{ b.currency }} · {{ b.id.slice(0, 8) }}
         </option>
@@ -502,7 +503,7 @@ onMounted(() => run(refresh));
         金额为最小货币单位
       </p>
       <p v-if="!bills.length && !busy">暂无相关明细。</p>
-      <article class="panel" v-for="g in bills">
+      <article class="panel" v-for="g in bills" :key="`${g.publisher}:${g.period}:${g.currency}`">
         <div class="row">
           <h2>{{ g.publisher }} · {{ g.period }}</h2>
           <strong>{{ g.currency }} {{ g.total }}</strong>

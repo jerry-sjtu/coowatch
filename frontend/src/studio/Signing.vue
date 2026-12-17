@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { api, type Release } from "../api";
 import { art, waitJob, type Job, type Studio, type Version } from "./types";
 import Face from "./Face.vue";
@@ -14,20 +14,39 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: []; packages: [] }>();
 const test = computed(() => props.release?.tests.at(-1));
 const snap = computed(() => props.data.snapshot);
-const latest = props.release,
-  apple = latest?.platform === "apple";
+const latest = computed(() => props.release);
+const apple = computed(() => latest.value?.platform === "apple");
 const terms = ref({
   price_minor: 0,
   currency: "CNY",
-  region: latest?.region || "CN",
-  publisher: latest?.publisher || "",
+  region: "CN",
+  publisher: "",
 });
+watch(
+  () => props.release,
+  (r, old) => {
+    if (!r) return;
+    const changed = r.id !== old?.id;
+    if (changed || !terms.value.region) terms.value.region = r.region || "CN";
+    if (changed || !terms.value.publisher)
+      terms.value.publisher = r.publisher || "";
+    if (apple.value) terms.value.price_minor = 0;
+  },
+  { immediate: true },
+);
 const confirmed = ref(""),
   reason = ref(""),
   fee = ref(0),
   agreement = ref("");
-const shares = ref<Record<string, number>>(
-  Object.fromEntries(props.data.members.map((m) => [m.id, 0])),
+const shares = ref<Record<string, number>>({});
+watch(
+  () => props.data.members,
+  (members) => {
+    shares.value = Object.fromEntries(
+      members.map((m) => [m.id, shares.value[m.id] ?? 0]),
+    );
+  },
+  { immediate: true, deep: true },
 );
 const total = computed(() =>
   Object.values(shares.value).reduce((a, b) => a + Number(b), 0),
@@ -58,11 +77,14 @@ async function act(action: () => Promise<void>) {
   }
 }
 function inspect() {
+  if (!latest.value || !props.head) return;
+  const releaseId = latest.value.id,
+    revision = props.head.id;
   void act(async () => {
     checked.value = undefined;
     previous.value = current.value;
-    const task = await api<Job>("releases/" + latest!.id + "/preflight", {
-      revision: props.head!.id,
+    const task = await api<Job>("releases/" + releaseId + "/preflight", {
+      revision,
       ...terms.value,
     });
     const job = await waitJob(task);
@@ -72,9 +94,12 @@ function inspect() {
   });
 }
 function freeze() {
+  if (!latest.value || !checked.value) return;
+  const releaseId = latest.value.id,
+    jobId = checked.value.id;
   void act(async () => {
-    await api("releases/" + latest!.id + "/snapshots", {
-      job: checked.value!.id,
+    await api("releases/" + releaseId + "/snapshots", {
+      job: jobId,
       shares: shares.value,
       fee_bps: fee.value,
       agreement: agreement.value,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, defineAsyncComponent } from "vue";
+import { computed, ref, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import {
   api,
   type Session,
@@ -157,7 +157,9 @@ async function init() {
         body: new URLSearchParams({ token: preview }),
       });
       if (!response.ok) throw new Error("预览已失效或被撤回");
-      previewUrl.value = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
+      previewUrl.value = URL.createObjectURL(blob);
       return;
     }
     project.value =
@@ -180,6 +182,12 @@ async function signout() {
   }
 }
 onMounted(init);
+onUnmounted(() => {
+  if (previewUrl.value) {
+    URL.revokeObjectURL(previewUrl.value);
+    previewUrl.value = "";
+  }
+});
 </script>
 
 <template>

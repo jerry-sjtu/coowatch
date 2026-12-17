@@ -37,7 +37,6 @@ export interface Release extends Entry {
   seq: number | null;
   next_tests: string | null;
   next_trials: string | null;
-  author_id: string;
   platform: Platform;
   name: string;
   version: string;
@@ -64,12 +63,15 @@ export async function api<T>(
   key: string = crypto.randomUUID(),
   etag?: number,
   method = "POST",
+  options?: { keepalive?: boolean },
 ): Promise<T> {
+  const keepalive = options?.keepalive ? { keepalive: true } : {};
   const r = await fetch(
     "/api/v1/" + path,
     data
       ? {
           method,
+          ...keepalive,
           headers: {
             "Content-Type": "application/json",
             "X-CSRFToken": csrf,
@@ -83,8 +85,9 @@ export async function api<T>(
           },
           body: JSON.stringify(data),
         }
-      : {},
+      : keepalive,
   );
+  if (r.ok && r.status === 204) return undefined as T;
   const payload = await r.json().catch(() => null);
   if (!r.ok || !payload) {
     const detail = payload?.details;
