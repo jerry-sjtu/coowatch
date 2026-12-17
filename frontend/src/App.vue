@@ -10,6 +10,8 @@ import {
 } from "./api";
 import Dial from "./Dial.vue";
 import EntryForm from "./EntryForm.vue";
+const Desk = defineAsyncComponent(() => import("./Desk.vue"));
+const desk = ref(false);
 const Editor = defineAsyncComponent(() => import("./studio/Editor.vue"));
 const editing = ref(true);
 const seed = new URLSearchParams(location.hash.slice(1));
@@ -164,7 +166,22 @@ onMounted(init);
       >Coowatch
     </div>
     <nav v-if="session?.user">
-      <button class="plain" @click="settings = !settings">
+      <button
+        class="plain"
+        @click="
+          settings = false;
+          desk = !desk;
+        "
+      >
+        {{ desk ? "工作室" : "发行与收益" }}
+      </button>
+      <button
+        class="plain"
+        @click="
+          desk = false;
+          settings = !settings;
+        "
+      >
         {{
           settings ? "返回工作室" : session.user.name + " · 账号"
         }}</button><button @click="signout">退出</button>
@@ -272,6 +289,7 @@ onMounted(init);
           }}</small>
         </div>
       </section>
+      <Desk v-else-if="session?.user && desk" />
       <section v-else-if="session?.user && settings" class="panel account">
         <h2>登录身份</h2>
         <label

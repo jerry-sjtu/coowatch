@@ -8,6 +8,9 @@ from django.views.generic import TemplateView
 from apps.accounts import views as auth
 from apps.accounts.models import Audit
 from apps.assets import views as assets
+from apps.catalog import public, publishing
+from apps.catalog.models import Feedback
+from apps.finance import views as finance
 from apps.releases import views as releases
 
 
@@ -42,9 +45,27 @@ class AuditLog(ModelAdmin):
         return False
 
 
+class FeedbackLog(AuditLog):
+    list_display = ("created", "project", "device", "message")
+
+
 admin = PilotAdmin()
+admin.register(Feedback, FeedbackLog)
 admin.register(Audit, AuditLog)
 api = [
+    path("publishing", publishing.desk),
+    path("releases/<uuid:id>/submit", publishing.submit),
+    path("submissions/<uuid:id>/verify", publishing.decide),
+    path("listings/<uuid:id>/withdraw", publishing.withdraw),
+    path("works/<slug:slug>", public.work),
+    path("works/<slug:slug>/cover.png", public.cover),
+    path("works/<slug:slug>/qr.png", public.qr),
+    path("works/<slug:slug>/feedback", public.feedback),
+    path("deliveries/<uuid:id>/face.watchface", public.deliver),
+    path("imports", finance.imports),
+    path("imports/<uuid:id>", finance.detail),
+    path("imports/<uuid:id>/review", finance.review),
+    path("me/statements", finance.statements),
     path("", include("apps.studio.urls")),
     path("me", auth.me),
     path("logout", auth.signout),
@@ -60,6 +81,7 @@ api = [
     path("releases/<uuid:id>/trials", releases.record, {"trial": True}),
 ]
 urlpatterns = [
+    path("w/<slug:slug>", public.share),
     path("", TemplateView.as_view(template_name="index.html")),
     path("healthz", lambda request: JsonResponse({"ok": True})),
     path("auth/<str:p>/start", auth.start),

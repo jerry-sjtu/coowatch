@@ -252,7 +252,14 @@ def snapshot(request, id):
 
     def create():
         raw, users = freeze(check, data, member)
-        if v.current and v.current.digest == sha(raw):
+        if (
+            v.current
+            and v.current.digest == sha(raw)
+            and not (
+                hasattr(v.current, "submission")
+                and v.current.submission.state == "rejected"
+            )
+        ):
             return v.current
         invalidate(v)
         item = Snapshot.objects.create(

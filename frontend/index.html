@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f6f7f9" />
-    <title>Coowatch · 表盘工作室</title>
+    <title>{{ title|default:"Coowatch · 表盘工作室" }}</title>
+    {% if cover %}<meta property="og:title" content="{{ title }}" /><meta property="og:image" content="{{ cover }}" /><meta name="description" content="{{ title }} · 查看实测设备与添加方式" />{% endif %}
   </head>
   <body style="margin: 0">
     <div id="app"></div>
