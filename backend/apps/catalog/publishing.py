@@ -1,0 +1,310 @@
+import json
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils.timezone import now
+from rest_framework import serializers as s
+from rest_framework.decorators import api_view
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
+from apps.accounts.views import audit
+from apps.projects.models import Member, Project
+from apps.releases.models import Release
+from apps.studio.design import sha, uid
+from apps.studio.models import Snapshot, Variant
+from apps.studio.render import read_asset
+from apps.studio.signing import evidence, verify
+from config.api import Conflict, validate
+
+from .models import Listing, Publisher, PublisherLock, Submission
+from .timeline import ChannelTime, activate
+
+
+def operator(user, perm="catalog.verify_submission"):
+    return user.is_staff and user.has_perm(perm)
+
+
+def authorized(p):
+    return (
+        p.enabled
+        and p.user.is_active
+        and Member.objects.filter(project=p.project, user=p.user).exists()
+    )
+
+
+def document(snapshot):
+    return json.loads(bytes(snapshot.document))
+
+
+def eligible(snapshot, publisher):
+    check = snapshot.inspection
+    r = check.release
+    d = document(snapshot)
+    test = evidence(r)
+    if (
+        not authorized(publisher)
+        or publisher.name != d["publisher"]
+        or publisher.project_id != r.project_id
+        or publisher.platform != r.platform
+        or r.platform not in settings.PILOT_ENABLED
+        or r.artifact.state != "ready"
+        or r.artifact.digest != d["artifact"]
+        or sha(bytes(snapshot.document)) != snapshot.digest
+        or not test
+        or test.result != "pass"
+        or uid(test) != d["test"]
+        or test.photo.state != "ready"
+        or test.photo.digest != d["photo"]
+        or (r.platform == "apple" and (d["price_minor"] or not test.phone_os))
+        or {
+            str(u)
+            for u in snapshot.signer_set.filter(
+                signed_at__isnull=False, digest=snapshot.digest
+            ).values_list("user__public_id", flat=True)
+        }
+        != {a["id"] for a in d["authors"]}
+    ):
+        return False
+    # An existing listing stays live during new drafts and re-signing.
+    for ref in check.revision.reference_set.select_related("asset__license"):
+        a = ref.asset
+        if a.state != "ready" or not hasattr(a, "license"):
+            return False
+        lic = a.license
+        if (
+            (lic.expires and lic.expires <= now())
+            or lic.region not in ("*", d["region"])
+            or (d["price_minor"] and not lic.commercial)
+        ):
+            return False
+    return True
+
+
+def check_ready(v, snap, p):
+    if v.current_id != snap.pk or snap.state != "ready" or not eligible(snap, p):
+        raise Conflict("签署、资格、许可或实测已变化")
+    verify(snap.inspection)
+    try:
+        read_asset(snap.inspection.release.artifact)
+        read_asset(evidence(snap.inspection.release).photo)
+    except (ValueError, FileNotFoundError):
+        raise Conflict("终包或实拍摘要不一致")
+
+
+def lock(v):
+    Project.objects.select_for_update().get(pk=v.project_id)
+    return Variant.objects.select_for_update().get(pk=v.pk)
+
+
+class Submit(s.Serializer):
+    snapshot = s.UUIDField()
+    relist_of = s.UUIDField(required=False, allow_null=True)
+    external_id = s.CharField(max_length=100)
+    evidence = s.CharField(max_length=500)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def submit(request, id):
+    data = validate(Submit, request)
+    r = get_object_or_404(Release, public_id=id)
+    v = lock(get_object_or_404(Variant, project=r.project, platform=r.platform))
+    snap = get_object_or_404(
+        Snapshot.objects.select_for_update(),
+        public_id=data.pop("snapshot"),
+        inspection__release=r,
+    )
+    d = document(snap)
+    p = get_object_or_404(
+        Publisher.objects.select_for_update(),
+        project=r.project,
+        platform=r.platform,
+        user=request.user,
+        name=d["publisher"],
+        enabled=True,
+    )
+    if not authorized(p) or not snap.signer_set.filter(user=request.user).exists():
+        raise PermissionDenied("须由已签署的指定发行人提交")
+    prior = data.pop("relist_of", None)
+    old = Submission.objects.filter(snapshot=snap).order_by("-id").first()
+    if prior and (not old or (old.state == "withdrawn" and prior != old.public_id)):
+        raise Conflict("撤回记录已变化，请刷新")
+    if old and not (old.state == "withdrawn" and prior == old.public_id):
+        if (
+            old.publisher != p
+            or old.external_id != data["external_id"]
+            or old.evidence != data["evidence"]
+        ):
+            raise Conflict("此快照已提交，请重新发起签署")
+        return Response({"id": uid(old), "state": old.state})
+    check_ready(v, snap, p)
+    listing, _ = Listing.objects.select_for_update().get_or_create(
+        variant=v, region=d["region"]
+    )
+    if p.platform == "huawei":
+        PublisherLock.acquire(p.name)
+    sub = Submission.objects.create(
+        snapshot=snap,
+        listing=listing,
+        generation=listing.generation,
+        publisher=p,
+        **data,
+    )
+    audit(request, "release.submit", uid(sub))
+    return Response({"id": uid(sub), "state": sub.state}, 201)
+
+
+class Decision(s.Serializer):
+    accept = s.BooleanField()
+    channel_start = ChannelTime(required=False)
+    previous_end = ChannelTime(required=False)
+    reason = s.CharField(max_length=500)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def decide(request, id):
+    if not operator(request.user):
+        raise PermissionDenied()
+    data = validate(Decision, request)
+    v = lock(get_object_or_404(Submission, public_id=id).listing.variant)
+    sub = Submission.objects.select_for_update().get(public_id=id)
+    if sub.publisher.user_id == request.user.pk:
+        raise PermissionDenied("请由另一位审核员核验")
+    target = "live" if data["accept"] else "rejected"
+    if sub.state == target:
+        return Response({"state": target})
+    if sub.state != "reviewing":
+        raise Conflict("审核已结束")
+    if data["accept"]:
+        p = Publisher.objects.select_for_update().get(pk=sub.publisher_id)
+        check_ready(v, sub.snapshot, p)
+        listing = Listing.objects.select_for_update().get(pk=sub.listing_id)
+        if listing.generation != sub.generation:
+            raise Conflict("线上版本已更换或撤回")
+        sub.start = now()
+        if p.platform == "huawei":
+            activate(sub, listing, data)
+        if listing.live_id:
+            Submission.objects.filter(pk=listing.live_id).update(
+                end=sub.start, state="replaced"
+            )
+        listing.live = sub
+        listing.generation += 1
+        listing.save()
+    sub.state = target
+    sub.reviewer = request.user
+    sub.decision = data["reason"]
+    sub.save()
+    audit(request, "release." + target, uid(sub))
+    return Response({"state": target})
+
+
+class Withdraw(s.Serializer):
+    submission = s.UUIDField()
+    reason = s.CharField(max_length=500)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def withdraw(request, id):
+    data = validate(Withdraw, request)
+    lock(get_object_or_404(Listing, public_id=id).variant)
+    listing = Listing.objects.select_for_update().get(public_id=id)
+    sub = get_object_or_404(Submission, listing=listing, public_id=data["submission"])
+    if sub.publisher.user != request.user and not operator(request.user):
+        raise PermissionDenied()
+    if sub.state == "withdrawn":
+        return Response({"state": sub.state})
+    if listing.live != sub:
+        raise Conflict("线上版本已变化")
+    if sub.publisher.platform == "huawei":
+        PublisherLock.acquire(sub.publisher.name)
+    sub.end = now()
+    sub.state = "withdrawn"
+    sub.withdrawal = data["reason"]
+    sub.save()
+    listing.live = None
+    listing.generation += 1
+    listing.save()
+    audit(request, "release.withdraw", uid(sub))
+    return Response({"state": sub.state})
+
+
+@api_view(["GET"])
+def desk(request):
+    user = request.user
+    staff = operator(user)
+    candidates = []
+    for p in Publisher.objects.filter(user=user, enabled=True).select_related(
+        "project"
+    ):
+        v = Variant.objects.filter(
+            project=p.project, platform=p.platform, current__state="ready"
+        ).first()
+        if (
+            not v
+            or not authorized(p)
+            or not v.current.signer_set.filter(user=user).exists()
+        ):
+            continue
+        snap = v.current
+        d = document(snap)
+        last = snap.submissions.order_by("-id").first()
+        if d["publisher"] == p.name and (last is None or last.state == "withdrawn"):
+            candidates.append(
+                {
+                    "release": d["release"],
+                    "relist_of": uid(last),
+                    "snapshot": uid(snap),
+                    "name": d["name"],
+                    "platform": p.platform,
+                    "version": d["version"],
+                    "publisher": p.name,
+                    "region": d["region"],
+                }
+            )
+    rows = Submission.objects.select_related(
+        "snapshot", "publisher__project", "listing"
+    ).order_by("-id")
+    if not staff:
+        rows = rows.filter(
+            Q(publisher__user=user)
+            | Q(
+                publisher__project__member__user=user,
+                publisher__project__member__role="owner",
+            )
+        ).distinct()
+    return Response(
+        {
+            "candidates": candidates,
+            "submissions": [
+                {
+                    "id": uid(x),
+                    "listing": uid(x.listing),
+                    "slug": x.publisher.project.slug,
+                    "state": x.state,
+                    "name": document(x.snapshot)["name"],
+                    "platform": x.publisher.platform,
+                    "version": document(x.snapshot)["version"],
+                    "region": x.listing.region,
+                    "publisher": x.publisher.name,
+                    "evidence": x.evidence,
+                    "external_id": x.external_id,
+                    "decision": x.decision,
+                    "channel_start": x.channel_start,
+                    "channel_end": x.channel_end,
+                    "channel_proof": x.channel_proof,
+                    "withdrawal": x.withdrawal,
+                    "digest": x.snapshot.digest,
+                    "artifact": document(x.snapshot)["artifact"],
+                    "review": staff and user != x.publisher.user,
+                    "withdraw": staff or user == x.publisher.user,
+                }
+                for x in rows
+            ],
+        }
+    )

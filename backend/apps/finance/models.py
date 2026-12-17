@@ -1,0 +1,53 @@
+from django.conf import settings
+from django.db import models as m
+
+from apps.catalog.models import Entry
+
+
+class Batch(Entry):
+    author = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT)
+    publisher = m.CharField(max_length=100)
+    period = m.CharField(max_length=7)
+    currency = m.CharField(max_length=3)
+    simulation = m.BooleanField()
+    template = m.CharField(max_length=20, default="huawei-v1")
+    file_hash = m.CharField(max_length=64)
+    digest = m.CharField(max_length=64)
+
+    class Meta:
+        unique_together = (
+            ("publisher", "period", "currency", "simulation", "file_hash"),
+        )
+        permissions = [("review_batch", "复核报表并过账")]
+
+
+class SourceLine(Entry):
+    batch = m.ForeignKey(Batch, on_delete=m.PROTECT, related_name="lines")
+    number = m.PositiveIntegerField()
+    source = m.CharField(max_length=100, blank=True, db_index=True)
+    held = m.BooleanField(default=False)
+    external_id = m.CharField(max_length=100)
+    region = m.CharField(max_length=64)
+    sold_at = m.DateTimeField(null=True)
+    net_minor = m.BigIntegerField()
+    reason = m.CharField(max_length=300, blank=True)
+    reviewer = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT, null=True)
+
+    class Meta:
+        unique_together = (("batch", "number"),)
+
+
+class Posting(Entry):
+    line = m.OneToOneField(SourceLine, on_delete=m.PROTECT)
+    source_key = m.CharField(max_length=64, unique=True)
+    submission = m.ForeignKey("catalog.Submission", on_delete=m.PROTECT)
+    reference = m.CharField(max_length=100)
+
+
+class Allocation(Entry):
+    posting = m.ForeignKey(Posting, on_delete=m.PROTECT, related_name="allocations")
+    party = m.CharField(max_length=36)
+    amount = m.BigIntegerField()
+
+    class Meta:
+        unique_together = (("posting", "party"),)

@@ -260,7 +260,9 @@ def snapshot(request, id):
     def create():
         raw, users = freeze(check, data, member)
         if v.current and v.current.digest == sha(raw):
-            return v.current
+            last = v.current.submissions.order_by("-id").first()
+            if not last or last.state not in ("rejected", "withdrawn"):
+                return v.current
         invalidate(v)
         item = Snapshot.objects.create(
             inspection=check, author=request.user, document=raw, digest=sha(raw)
