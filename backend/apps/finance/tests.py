@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from django.db import connection
 from django.test import TestCase
@@ -9,14 +9,14 @@ from apps.catalog.tests import Pilot
 from apps.studio.design import uid
 
 from .models import Batch, Posting
-from .views import HEADER
+from .views import HEADER, period_of
 
 
 class ReconciliationTests(Pilot, TestCase):
     def report(self, dates, amount=101, prefix="A"):
         return {
             "publisher": "设计师",
-            "period": dates[0].strftime("%Y-%m"),
+            "period": period_of(dates[0]),
             "currency": "CNY",
             "simulation": True,
             "csv": HEADER
@@ -178,3 +178,68 @@ class ReconciliationTests(Pilot, TestCase):
         old.refresh_from_db()
         self.assertIsNone(old.channel_end)
         self.assertEqual(old.listing.live, old)
+
+    def test_settlement_month_uses_one_clock(self):
+        sub = self.candidate()
+        sale = datetime(2024, 12, 31, 16, 5, tzinfo=timezone.utc)
+        self.approve_at(sub, (sale - timedelta(hours=1)).isoformat())
+        self.assertEqual(period_of(sale), "2025-01")
+        self.assertEqual(period_of(sale - timedelta(minutes=6)), "2024-12")
+        payload = dict(self.report([sale]), simulation=False)
+        first = self.post(self.a, "imports", payload)
+        self.assertEqual(self.review(first)["posted"], 101)
+        offset = sale.astimezone(timezone(-timedelta(hours=5)))
+        duplicate = dict(self.report([offset]), simulation=False)
+        self.post(self.a, "imports", dict(duplicate, period="2024-12"), 400)
+        other = self.post(self.a, "imports", duplicate)
+        self.assertEqual(other["duplicates"], 101)
+        self.review(other, 409, snapshot=uid(sub.snapshot))
+        self.assertEqual(Posting.objects.count(), 1)
+
+    def test_legacy_posting_in_adjacent_period_blocks_reimport(self):
+        sub = self.candidate()
+        sale = datetime(2024, 12, 1, 0, 5, tzinfo=timezone.utc)
+        self.approve_at(sub, (sale - timedelta(hours=1)).isoformat())
+        payload = self.report([sale])
+        first = self.post(self.a, "imports", payload)
+        self.review(first)
+        # Emulate a legacy batch whose month and key used the CSV offset.
+        Batch.objects.filter(public_id=first["id"]).update(period="2024-11")
+        Posting.objects.update(source_key="0" * 64)
+        other = self.post(self.a, "imports", payload)
+        self.assertEqual(other["duplicates"], 101)
+        self.review(other, 409, snapshot=uid(sub.snapshot))
+        self.assertEqual(Posting.objects.count(), 1)
+
+    def test_hold_follows_source_and_blocks_stale_review(self):
+        sub = self.candidate()
+        self.verify(sub)
+        payload = dict(self.report([now()]), simulation=False)
+        a = self.post(self.a, "imports", payload)
+        stale = self.post(self.a, "imports", dict(payload, csv=payload["csv"] + "\n"))
+        held = self.review(a, accept=False)
+        self.review(stale, 409)
+        other = self.post(self.a, "imports", dict(payload, csv=payload["csv"] + "\r\n"))
+        row = other["lines"][0]
+        self.assertEqual(row["status"], "来源已暂缓")
+        self.assertEqual(row["hold_batch"], a["id"])
+        self.review(other, 409, resume=True, accept=False)
+        self.review(other, 409, snapshot=uid(sub.snapshot))
+        self.assertFalse(Posting.objects.exists())
+        trial = self.post(self.a, "imports", dict(payload, simulation=True))
+        self.assertEqual(trial["lines"][0]["status"], "可入账")
+        self.review(held, resume=True, accept=False)
+        self.assertEqual(self.review(stale)["posted"], 101)
+        self.review(a, 409)
+
+    def test_hold_survives_missing_source_and_manual_reference(self):
+        sub = self.candidate()
+        self.verify(sub)
+        payload = self.report([now()])
+        a = self.post(self.a, "imports", payload)
+        self.review(a, accept=False)
+        other = self.post(
+            self.a, "imports", dict(payload, csv=payload["csv"].replace("A0,", ","))
+        )
+        self.assertEqual(other["lines"][0]["status"], "来源已暂缓")
+        self.review(other, 409, snapshot=uid(sub.snapshot), reference="manual")

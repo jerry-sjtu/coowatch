@@ -4,9 +4,10 @@ import csv
 import io
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from rest_framework import serializers as s
@@ -23,6 +24,14 @@ from config.api import Conflict, validate
 from .models import Allocation, Batch, Posting, SourceLine
 
 HEADER = "source_id,external_id,region,sold_at,net_minor"
+
+
+# The Huawei pilot uses a single settlement calendar regardless of CSV offsets.
+SETTLEMENT_ZONE = timezone(timedelta(hours=8))
+
+
+def period_of(sold_at):
+    return sold_at.astimezone(SETTLEMENT_ZONE).strftime("%Y-%m")
 
 
 def reviewer(user):
@@ -61,7 +70,7 @@ def parse(raw, period):
                 raise ValueError
             sold = datetime.fromisoformat(date) if date else None
             if sold:
-                if sold.tzinfo is None or date[:7] != period or sold > now():
+                if sold.tzinfo is None or period_of(sold) != period or sold > now():
                     raise ValueError
                 sold = sold.astimezone(timezone.utc)
             rows.append(
@@ -78,7 +87,7 @@ def parse(raw, period):
             raise ValueError
     except (StopIteration, ValueError, OverflowError, csv.Error):
         raise s.ValidationError(
-            f"CSV 第 {reader.line_num} 行无效，检查表头、账期、时区与整数金额（最多 500 行）"
+            f"CSV 第 {reader.line_num} 行无效，检查表头、北京时间账期、时区与整数金额（最多 500 行）"
         )
     return rows
 
@@ -129,23 +138,40 @@ class Reconciliation:
         references = {row.source for row in rows if row.source}
         if manual:
             references.add(manual)
+        # Old imports used the offset printed on the CSV. Include those rows
+        # when their actual sale instant falls inside this settlement month.
+        # Boundaries are UTC instants, including at a year rollover.
+        start = datetime.strptime(batch.period, "%Y-%m").replace(tzinfo=SETTLEMENT_ZONE)
+        end = (start + timedelta(days=32)).replace(day=1)
         peers = SourceLine.objects.filter(
+            Q(batch__period=batch.period) | Q(sold_at__gte=start, sold_at__lt=end),
             batch__publisher=batch.publisher,
-            batch__period=batch.period,
             batch__simulation=batch.simulation,
-            source__in=references,
-        ).values_list(
-            "source", "external_id", "region", "sold_at", "net_minor", "batch__currency"
         )
+        fields = ("external_id", "region", "sold_at", "net_minor", "batch__currency")
         self.signatures = defaultdict(set)
-        for ref, *fields in peers:
-            self.signatures[ref].add(tuple(fields))
-        self.posted = {
-            p.source_key: signature(p.line, p.line.batch.currency)
-            for p in Posting.objects.filter(
-                source_key__in=[key(batch, r) for r in references]
-            ).select_related("line__batch")
-        }
+        self.holds = {}
+        self.anonymous_holds = {}
+        self.unidentified = {}
+        for ref, held, origin, *values in peers.filter(
+            Q(source__in=references) | Q(held=True)
+        ).values_list("source", "held", "batch__public_id", *fields):
+            item = tuple(values)
+            if ref:
+                self.signatures[ref].add(item)
+            if held:
+                if ref:
+                    self.holds[ref] = str(origin)
+                else:
+                    self.unidentified[item] = str(origin)
+                # An unidentified copy must not bypass a hold by omitting
+                # the source ID or by assigning a manual reference.
+                self.anonymous_holds[item] = str(origin)
+        self.posted = defaultdict(set)
+        for ref, *values in peers.filter(posting__reference__in=references).values_list(
+            "posting__reference", *fields
+        ):
+            self.posted[ref].add(tuple(values))
         self.intervals = defaultdict(list)
         self.unverified = set()
         candidates = Submission.objects.filter(
@@ -163,12 +189,23 @@ class Reconciliation:
             else:
                 self.intervals[group].append(sub)
 
+    def hold_origin(self, row, reference):
+        origin = self.holds.get(reference)
+        if origin:
+            return origin
+        candidates = self.unidentified if row.source else self.anonymous_holds
+        return candidates.get(signature(row, self.batch.currency))
+
     def match(self, row, reference):
         batch = self.batch
+        if self.hold_origin(row, reference):
+            return None, "来源已暂缓"
+        if row.sold_at and period_of(row.sold_at) != batch.period:
+            return None, "历史账期不符，请按北京时间重新导入"
         if reference:
             fields = signature(row, batch.currency)
-            old = self.posted.get(key(batch, reference))
-            if self.signatures[reference] - {fields} or (old and old != fields):
+            old = self.posted[reference]
+            if (self.signatures[reference] | old) - {fields}:
                 return None, "同一来源数据不一致"
             if old:
                 return None, "重复"
@@ -248,6 +285,7 @@ def preview(b, user):
                 "sold_at": row.sold_at,
                 "net_minor": row.net_minor,
                 "status": status,
+                "hold_batch": context.hold_origin(row, row.source),
                 "reason": row.reason,
                 "snapshot": uid(sub.snapshot) if sub else None,
                 "version": document(sub.snapshot)["version"] if sub else "",
@@ -277,6 +315,11 @@ class Import(s.Serializer):
     currency = s.RegexField(r"^[A-Z]{3}$")
     simulation = s.BooleanField()
     csv = s.CharField(trim_whitespace=False, max_length=400000)
+
+    def validate_period(self, value):
+        if value < "0002-01" or value > period_of(now()):
+            raise s.ValidationError("请填写有效且不晚于当前月的账期")
+        return value
 
     def to_internal_value(self, data):
         # HTML checkboxes default to false in DRF when omitted.
@@ -404,6 +447,9 @@ def review(request, id):
         )
         audit(request, "finance.post", uid(post))
     else:
+        context = Reconciliation(b, [row], data["reference"])
+        if context.hold_origin(row, row.source or data["reference"]):
+            raise Conflict("该来源已暂缓，请在原批次恢复复核")
         row.held = True
         audit(request, "finance.hold", uid(row))
     row.reason = data["reason"]

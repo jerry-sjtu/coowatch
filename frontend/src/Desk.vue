@@ -45,6 +45,7 @@ type Line = {
   sold_at: string;
   net_minor: number;
   status: string;
+  hold_batch: string | null;
   reason: string;
   snapshot: string | null;
   version: string;
@@ -348,7 +349,7 @@ onMounted(() => run(refresh));
       <article class="panel" v-if="imports.publishers.length">
         <h2>导入华为脱敏报表</h2>
         <p>
-          UTF-8 CSV · 金额使用最小货币单位 · 最多 500 行<br /><code>{{
+          UTF-8 CSV · 账期按北京时间（UTC+8）计算 · 金额使用最小货币单位 · 最多 500 行<br /><code>{{
             imports.header
           }}</code>
         </p>
@@ -423,7 +424,14 @@ onMounted(() => run(refresh));
           <small>{{ l.snapshot }}</small>
           <nav v-if="batch.review && l.status !== '已入账'">
             <button
-              v-if="l.status === '已暂缓'"
+              v-if="l.status === '来源已暂缓' && l.hold_batch"
+              :disabled="busy"
+              @click="open(l.hold_batch)"
+            >
+              查看原暂缓批次
+            </button>
+            <button
+              v-else-if="l.status === '已暂缓'"
               :disabled="busy"
               @click="review(batch, l, false, true)"
             >

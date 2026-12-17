@@ -3,7 +3,7 @@ from django.test import TestCase
 from django.utils.timezone import now
 
 from apps.finance.models import Posting
-from apps.finance.views import HEADER, distribute
+from apps.finance.views import HEADER, distribute, period_of
 from apps.releases.tests import archive, photo
 from apps.studio.design import uid
 from apps.studio.jobs import work
@@ -47,6 +47,7 @@ class Pilot(StudioSetup):
                     {
                         "project": self.p,
                         "platform": "apple",
+                        "revision": rev,
                         "artifact": self.upload("apple", archive("apple")),
                         "name": "潮汐",
                         "version": version,
@@ -198,7 +199,7 @@ class Publishing(Pilot, TestCase):
         raw = HEADER + f"\nA,HW001,CN,{sale.isoformat()},1001\nB,HW001,CN,,77"
         args = {
             "publisher": "设计师",
-            "period": sale.strftime("%Y-%m"),
+            "period": period_of(sale),
             "currency": "CNY",
             "simulation": True,
             "csv": raw,
@@ -254,7 +255,7 @@ class Publishing(Pilot, TestCase):
         row = f",HW001,CN,{sale.isoformat()},"
         args = {
             "publisher": "设计师",
-            "period": sale.strftime("%Y-%m"),
+            "period": period_of(sale),
             "currency": "CNY",
             "simulation": True,
             "csv": HEADER + "\nA" + row + "100\nA" + row + "101\n" + row + "99",
