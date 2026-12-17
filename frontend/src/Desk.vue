@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, reactive } from "vue";
+import Operations from "./Operations.vue";
 import { api } from "./api";
 type Candidate = {
   release: string;
@@ -38,6 +39,10 @@ type Batch = {
 };
 type Line = {
   id: string;
+  posting: string | null;
+  original?: string;
+  category?: string;
+  fee?: string;
   number: number;
   source: string;
   external_id: string;
@@ -65,6 +70,7 @@ type Statement = Batch & {
   total: number;
   lines: {
     posting: string;
+    original?: string;
     source: string;
     batch: string;
     snapshot: string;
@@ -77,7 +83,7 @@ type Statement = Batch & {
     amount: number;
   }[];
 };
-const tabs = ["发行审核", "渠道对账", "我的账单"];
+const tabs = ["发行审核", "渠道对账", "我的账单","结算与争议"];
 const tab = ref(0),
   busy = ref(false),
   notice = ref(""),
@@ -133,7 +139,9 @@ async function run(action: () => Promise<void>) {
     busy.value = false;
   }
 }
+const revision = ref(0);
 async function refresh() {
+  if (tab.value===3) revision.value++;
   if (tab.value === 0) desk.value = await api("publishing");
   if (tab.value === 1) {
     imports.value = await api("imports");
@@ -198,6 +206,9 @@ function review(b: Preview, l: Line, accept: boolean, resume = false) {
   run(async () => {
     batch.value = await api("imports/" + b.id + "/review", {
       line: l.id,
+      category: l.category,
+      original: accept && l.net_minor<0 ? l.original : undefined,
+      return_fee: l.fee ? l.fee==="yes" : undefined,
       resume,
       reference: l.reference,
       reason,
@@ -422,6 +433,22 @@ onMounted(() => run(refresh));
             {{ l.sold_at || "无销售时间" }} {{ l.version }} {{ l.reason }}
           </div>
           <small>{{ l.snapshot }}</small>
+          <div v-if="l.posting">入账编号 {{ l.posting }} <span v-if="l.original"> · 冲销 {{ l.original }}</span></div>
+          <div v-if="batch.review && !l.posting && l.net_minor < 0 && l.status !== '已暂缓'">
+            <input v-model.trim="l.original" placeholder="原销售入账编号（UUID）" />
+            <select v-model="l.fee" aria-label="退款协议">
+              <option :value="undefined" disabled>核实退款协议</option>
+              <option value="yes">按协议退服务费</option>
+              <option value="no">按协议不退服务费</option>
+            </select>
+          </div>
+          <select v-if="batch.review && !l.posting && l.net_minor > 0" v-model="l.category" aria-label="销售口径">
+            <option :value="undefined">未知（不计销量）</option>
+            <option value="order">已核实外部付费订单</option>
+            <option value="aggregate">外部销量汇总</option>
+            <option value="self">自购</option>
+            <option value="internal">内部测试</option>
+          </select>
           <nav v-if="batch.review && l.status !== '已入账'">
             <button
               v-if="l.status === '来源已暂缓' && l.hold_batch"
@@ -444,10 +471,10 @@ onMounted(() => run(refresh));
                 placeholder="人工查重后的唯一编号"
               />
               <button
-                :disabled="busy || !l.snapshot || (!l.source && !l.reference)"
+                :disabled="busy || (l.net_minor < 0 ? !l.original || !l.fee : !l.snapshot) || (!l.source && !l.reference)"
                 @click="review(batch, l, true)"
               >
-                确认入账
+                {{ l.net_minor < 0 ? "确认冲销" : "确认入账" }}
               </button>
               <button :disabled="busy" @click="review(batch, l, false)">
                 暂缓
@@ -457,6 +484,7 @@ onMounted(() => run(refresh));
         </section>
       </article>
     </template>
+    <Operations v-if="tab===3" :key="revision" />
     <template v-if="tab === 2">
       <label
         ><input
@@ -468,7 +496,7 @@ onMounted(() => run(refresh));
         查看模拟账单</label
       >
       <p>
-        {{ sim ? "模拟验算，不计入真实收益" : "已复核分配，尚未付款" }} ·
+        {{ sim ? "模拟验算，不计入真实收益" : "已复核分配，付款进度见「结算与争议」" }} ·
         金额为最小货币单位
       </p>
       <p v-if="!bills.length && !busy">暂无相关明细。</p>
@@ -485,7 +513,7 @@ onMounted(() => run(refresh));
           </div>
           <details>
             <summary>追溯来源</summary>
-            批次 {{ l.batch }} / 行 {{ l.source }}<br />快照 {{ l.snapshot
+            入账 {{ l.posting }} <span v-if="l.original"> · 冲销 {{ l.original }}</span><br/>批次 {{ l.batch }} / 行 {{ l.source }}<br />快照 {{ l.snapshot
             }}<br />摘要 {{ l.digest }}
           </details>
         </section>

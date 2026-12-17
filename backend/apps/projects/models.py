@@ -5,6 +5,10 @@ from django.db import models
 
 
 class Project(models.Model):
+    @property
+    def frozen(self):
+        return self.dispute_set.filter(closed=None).exists()
+
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     name = models.CharField(max_length=100)
     slug = models.SlugField(unique=True)

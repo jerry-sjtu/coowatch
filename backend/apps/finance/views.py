@@ -22,6 +22,7 @@ from apps.studio.design import canonical, sha, uid
 from config.api import Conflict, validate
 
 from .models import Allocation, Batch, Posting, SourceLine
+from .refunds import reverse
 
 HEADER = "source_id,external_id,region,sold_at,net_minor"
 
@@ -209,6 +210,8 @@ class Reconciliation:
                 return None, "同一来源数据不一致"
             if old:
                 return None, "重复"
+        if row.net_minor < 0 and reference:
+            return None, "待关联原销售"
         if row.net_minor <= 0:
             return None, "退款或零金额待核对"
         if not row.sold_at:
@@ -256,7 +259,9 @@ def preview(b, user):
     lines = []
     total = posted = duplicates = 0
     rows = list(
-        b.lines.select_related("posting__submission__snapshot").order_by("number")
+        b.lines.select_related(
+            "posting__submission__snapshot", "posting__original"
+        ).order_by("number")
     )
     context = Reconciliation(b, rows)
     seen = set()
@@ -279,6 +284,10 @@ def preview(b, user):
             {
                 "id": uid(row),
                 "number": row.number,
+                "posting": uid(row.posting) if hasattr(row, "posting") else None,
+                "original": uid(row.posting.original)
+                if hasattr(row, "posting") and row.posting.original_id
+                else None,
                 "source": row.source,
                 "external_id": row.external_id,
                 "region": row.region,
@@ -386,6 +395,11 @@ def detail(request, id):
 
 
 class Decision(s.Serializer):
+    original = s.UUIDField(required=False)
+    return_fee = s.JSONField(required=False)
+    category = s.ChoiceField(
+        choices=["unknown", "order", "aggregate", "internal", "self"], default="unknown"
+    )
     digest = s.CharField(max_length=64)
     file_hash = s.CharField(max_length=64)
     line = s.UUIDField()
@@ -429,12 +443,22 @@ def review(request, id):
     elif data["accept"]:
         reference = row.source or data["reference"]
         sub, status = Reconciliation(b, [row], reference).match(row, reference)
+        if row.net_minor < 0:
+            if status != "待关联原销售":
+                raise Conflict(status)
+            refund = reverse(b, row, data, key(b, reference))
+            row.reason = data["reason"]
+            row.reviewer = request.user
+            row.save()
+            audit(request, "finance.reverse", uid(refund))
+            return Response(preview(b, request.user))
         if status != "可入账" or uid(sub.snapshot) != str(data["snapshot"]):
             raise Conflict("请重新核对来源与生效版本 · " + status)
         try:
             with transaction.atomic():
                 post = Posting.objects.create(
                     line=row,
+                    category=data["category"],
                     reference=reference,
                     source_key=key(b, reference),
                     submission=sub,
@@ -465,8 +489,15 @@ def statements(request):
         Allocation.objects.filter(
             party=uid(request.user), posting__line__batch__simulation=simulation
         )
-        .select_related("posting__line__batch", "posting__submission__snapshot")
+        .select_related(
+            "posting__line__batch", "posting__submission__snapshot", "posting__original"
+        )
         .order_by("-id")
+    )
+    fees = dict(
+        Allocation.objects.filter(
+            party="platform", posting__in=rows.values("posting")
+        ).values_list("posting_id", "amount")
     )
     groups = {}
     for a in rows:
@@ -495,7 +526,8 @@ def statements(request):
                 "name": d["name"],
                 "version": d["version"],
                 "net": post.line.net_minor,
-                "fee": (post.line.net_minor * d["fee_bps"] + 5000) // 10000,
+                "fee": fees[post.pk],
+                "original": uid(post.original) if post.original_id else None,
                 "bps": next(
                     x["bps"] for x in d["authors"] if x["id"] == uid(request.user)
                 ),

@@ -45,7 +45,8 @@ def eligible(snapshot, publisher):
     d = document(snapshot)
     test = evidence(r)
     if (
-        not authorized(publisher)
+        publisher.project.frozen
+        or not authorized(publisher)
         or publisher.name != d["publisher"]
         or publisher.project_id != r.project_id
         or publisher.platform != r.platform
@@ -247,6 +248,7 @@ def desk(request):
         ).first()
         if (
             not v
+            or p.project.frozen
             or not authorized(p)
             or not v.current.signer_set.filter(user=user).exists()
         ):

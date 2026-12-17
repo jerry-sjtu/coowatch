@@ -1,0 +1,279 @@
+import base64
+from io import BytesIO
+
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils.timezone import now
+from PIL import Image
+from rest_framework import serializers as s
+from rest_framework.decorators import api_view
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
+from apps.accounts.views import audit
+from apps.catalog.publishing import document, operator
+from apps.projects.models import Project
+from apps.studio.design import sha, uid
+from config.api import Conflict, validate, write_once
+
+from .models import Allocation, Dispute, Interview, Posting, Settlement
+from .views import reviewer
+
+
+class Case(s.Serializer):
+    evidence = s.CharField(max_length=500)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def dispute(request, id):
+    project = get_object_or_404(Project.objects.select_for_update(), public_id=id)
+    if (
+        not operator(request.user)
+        and not project.member_set.filter(user=request.user).exists()
+    ):
+        raise PermissionDenied()
+    data = validate(Case, request)
+    item = write_once(
+        request,
+        Dispute,
+        lambda: Dispute.objects.create(project=project, author=request.user, **data),
+    )
+    return Response({"id": uid(item)})
+
+
+@api_view(["POST"])
+@transaction.atomic
+def resolve(request, id):
+    if not operator(request.user):
+        raise PermissionDenied()
+    case = get_object_or_404(Dispute, public_id=id)
+    Project.objects.select_for_update().get(pk=case.project_id)
+    case.refresh_from_db()
+    if (
+        case.author == request.user
+        or case.project.member_set.filter(user=request.user).exists()
+    ):
+        raise PermissionDenied("须由项目外审核员处理")
+    if case.closed:
+        raise Conflict("已结案")
+    case.resolution = validate(Case, request)["evidence"]
+    case.closed = now()
+    case.resolver = request.user
+    case.save()
+    audit(request, "dispute.resolve", uid(case))
+    return Response({"closed": True})
+
+
+def recipient(user, party):
+    return uid(user) == party or (
+        party == "platform" and operator(user, "finance.confirm_platform")
+    )
+
+
+def ledger(user):
+    parties = [uid(user)]
+    if recipient(user, "platform"):
+        parties.append("platform")
+    return Allocation.objects.filter(
+        Q(party__in=parties) | Q(posting__line__batch__author=user),
+        posting__line__batch__simulation=False,
+        posting__original=None,
+        amount__gt=0,
+    )
+
+
+@api_view(["GET"])
+def operations(request):
+    user = request.user
+    projects = (
+        Project.objects.all()
+        if operator(user) or reviewer(user)
+        else Project.objects.filter(member__user=user)
+    )
+    cases = (
+        Dispute.objects.all()
+        if operator(user)
+        else Dispute.objects.filter(project__member__user=user)
+    )
+    frozen = set(
+        Dispute.objects.filter(closed=None).values_list("project_id", flat=True)
+    )
+    entries = []
+    rows = (
+        ledger(user)
+        .annotate(delta=Sum("refunds__amount"))
+        .select_related(
+            "posting__line__batch",
+            "posting__submission__snapshot",
+            "posting__submission__publisher__project",
+            "settlement",
+        )
+        .defer("settlement__proof")
+        .order_by("-id")
+    )
+    for a in rows:
+        post = a.posting
+        batch = post.line.batch
+        project = post.submission.publisher.project
+        terms = document(post.submission.snapshot)
+        payment = getattr(a, "settlement", None)
+        entries.append(
+            dict(
+                id=uid(a),
+                project=project.name,
+                payer=batch.publisher,
+                period=batch.period,
+                currency=batch.currency,
+                party=a.party,
+                name=next(
+                    (x["name"] for x in terms["authors"] if x["id"] == a.party), "平台"
+                ),
+                due=a.amount + (a.delta or 0),
+                paid=payment.amount if payment and payment.paid else 0,
+                state=payment.state if payment else "confirmed",
+                frozen=project.pk in frozen,
+                can_pay=batch.author_id == user.pk,
+                can_receive=recipient(user, a.party),
+                posting=uid(post),
+                source=post.reference,
+                batch=uid(batch),
+                snapshot=uid(post.submission.snapshot),
+                digest=payment.digest if payment else "",
+                paid_at=payment.paid if payment else None,
+                received_at=payment.received if payment else None,
+            )
+        )
+    return Response(
+        dict(
+            entries=entries,
+            review=reviewer(user),
+            projects=[
+                dict(id=uid(p), name=p.name, frozen=p.pk in frozen) for p in projects
+            ],
+            cases=[
+                dict(
+                    id=uid(c),
+                    project=c.project.name,
+                    evidence=c.evidence,
+                    created=c.created,
+                    closed=c.closed,
+                    resolution=c.resolution,
+                    can_close=operator(user)
+                    and c.author_id != user.pk
+                    and not c.project.member_set.filter(user=user).exists(),
+                )
+                for c in cases.select_related("project").order_by("-id")
+            ],
+        )
+    )
+
+
+class Payment(s.Serializer):
+    action = s.ChoiceField(choices=["prepare", "pay", "receive"])
+    amount = s.IntegerField(min_value=1)
+    proof = s.CharField(max_length=1400000, required=False)
+
+
+def proof_bytes(data):
+    try:
+        raw = base64.b64decode(data, validate=True)
+        with Image.open(BytesIO(raw), formats=["JPEG", "PNG"]) as image:
+            if image.width * image.height > 6000000:
+                raise ValueError
+            image.load()
+            output = BytesIO()
+            image.convert("RGB").save(output, "JPEG", quality=90)
+            if output.tell() > 2000000:
+                raise ValueError
+            return output.getvalue()
+    except (ValueError, OSError, Image.DecompressionBombError):
+        raise s.ValidationError("请上传清晰的脱敏 JPEG 或 PNG 凭证，最多 600 万像素")
+
+
+@api_view(["POST"])
+@transaction.atomic
+def payment(request, id):
+    data = validate(Payment, request)
+    a = get_object_or_404(ledger(request.user), public_id=id)
+    project = Project.objects.select_for_update().get(
+        pk=a.posting.submission.publisher.project_id
+    )
+    Posting.objects.select_for_update().get(pk=a.posting_id)
+    a = Allocation.objects.select_for_update().get(pk=a.pk)
+    if project.frozen:
+        raise Conflict("权属争议中，暂停结算")
+    record = Settlement.objects.select_for_update().filter(allocation=a).first()
+    action = data["action"]
+    if action == "receive":
+        if not recipient(request.user, a.party):
+            raise PermissionDenied()
+        if not record or record.state != "paid" or record.amount != data["amount"]:
+            raise Conflict("请核对实付记录")
+        record.state = "received"
+        record.received = now()
+    else:
+        if a.posting.line.batch.author_id != request.user.pk:
+            raise PermissionDenied()
+        due = a.amount + (a.refunds.aggregate(total=Sum("amount"))["total"] or 0)
+        if due != data["amount"]:
+            raise Conflict("金额已变化，请重新核对")
+        if action == "prepare" and not record:
+            record = Settlement(allocation=a, amount=due)
+        elif (
+            action == "pay"
+            and record
+            and record.state == "pending"
+            and record.amount == due
+        ):
+            record.proof = proof_bytes(data.get("proof", ""))
+            record.digest = sha(record.proof)
+            record.state = "paid"
+            record.paid = now()
+        else:
+            raise Conflict("结算状态已变化，请刷新")
+    record.save()
+    audit(request, "settlement." + action, uid(record))
+    return Response({"state": record.state})
+
+
+@api_view(["GET"])
+def proof(request, id):
+    a = get_object_or_404(ledger(request.user), public_id=id)
+    record = get_object_or_404(Settlement, allocation=a, paid__isnull=False)
+    content = bytes(record.proof)
+    if sha(content) != record.digest:
+        raise Conflict("凭证摘要不符")
+    return HttpResponse(content, content_type="image/jpeg")
+
+
+class InterviewForm(s.Serializer):
+    participant = s.UUIDField()
+    notes = s.CharField(max_length=500)
+    currency = s.RegexField(r"^[A-Z]{3}$")
+    generation = s.IntegerField(min_value=0, max_value=2147483647)
+    storage = s.IntegerField(min_value=0, max_value=2147483647)
+    support = s.IntegerField(min_value=0, max_value=2147483647)
+    adaptation = s.IntegerField(min_value=0, max_value=2147483647)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def interview(request, id):
+    if not reviewer(request.user):
+        raise PermissionDenied()
+    project = get_object_or_404(Project.objects.select_for_update(), public_id=id)
+    data = validate(InterviewForm, request)
+    person = get_object_or_404(
+        project.member_set, user__public_id=data.pop("participant")
+    )
+    item = write_once(
+        request,
+        Interview,
+        lambda: Interview.objects.create(
+            project=project, author=request.user, participant=person.user, **data
+        ),
+    )
+    return Response({"id": uid(item)})

@@ -120,6 +120,8 @@ def download(request, id, proxy=False):
         Asset, project__member__user=request.user, public_id=id, state="ready"
     )
     platform_check(asset.kind)
+    if asset.kind in ("apple", "huawei") and asset.project.frozen:
+        raise Http404
     if proxy:
         if asset.kind != "artwork":
             raise Http404

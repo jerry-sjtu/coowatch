@@ -38,6 +38,11 @@ class SourceLine(Entry):
 
 
 class Posting(Entry):
+    original = m.ForeignKey(
+        "self", null=True, related_name="refunds", on_delete=m.PROTECT
+    )
+    return_fee = m.BooleanField(null=True)
+    category = m.CharField(max_length=12, default="unknown")
     line = m.OneToOneField(SourceLine, on_delete=m.PROTECT)
     source_key = m.CharField(max_length=64, unique=True)
     submission = m.ForeignKey("catalog.Submission", on_delete=m.PROTECT)
@@ -45,9 +50,56 @@ class Posting(Entry):
 
 
 class Allocation(Entry):
+    original = m.ForeignKey(
+        "self", null=True, related_name="refunds", on_delete=m.PROTECT
+    )
     posting = m.ForeignKey(Posting, on_delete=m.PROTECT, related_name="allocations")
     party = m.CharField(max_length=36)
     amount = m.BigIntegerField()
 
     class Meta:
         unique_together = (("posting", "party"),)
+
+
+class Dispute(Entry):
+    project = m.ForeignKey("projects.Project", on_delete=m.PROTECT)
+    author = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT)
+    evidence = m.CharField(max_length=500)
+    resolution = m.CharField(max_length=500, blank=True)
+    resolver = m.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, related_name="+", on_delete=m.PROTECT
+    )
+    closed = m.DateTimeField(null=True)
+
+
+class Settlement(Entry):
+    allocation = m.OneToOneField(Allocation, on_delete=m.PROTECT)
+    amount = m.PositiveBigIntegerField()
+    state = m.CharField(max_length=12, default="pending")
+    proof = m.BinaryField(blank=True)
+    digest = m.CharField(max_length=64, blank=True)
+    paid = m.DateTimeField(null=True)
+    received = m.DateTimeField(null=True)
+
+    class Meta:
+        permissions = [("confirm_platform", "确认平台服务费到账")]
+
+
+class Interview(Entry):
+    project = m.ForeignKey("projects.Project", on_delete=m.PROTECT)
+    author = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT)
+    participant = m.ForeignKey(
+        settings.AUTH_USER_MODEL, related_name="+", on_delete=m.PROTECT
+    )
+    notes = m.CharField(max_length=500)
+    currency = m.CharField(max_length=3)
+    generation = m.PositiveIntegerField()
+    storage = m.PositiveIntegerField()
+    support = m.PositiveIntegerField()
+    adaptation = m.PositiveIntegerField()
+
+
+class Observation(Entry):
+    submission = m.ForeignKey("catalog.Submission", on_delete=m.PROTECT)
+    started = m.BooleanField(default=False)
+    success = m.BooleanField(null=True)

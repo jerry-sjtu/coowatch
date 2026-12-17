@@ -92,6 +92,7 @@ def save(request, id):
     assets = validate_design(variant, data["cff"])
     check_usage(variant, data["cff"], assets, request.user, base, source)
     set_draft(draft, data["cff"], base, source)
+    audit(request, "preview.saved", uid(variant.project))
     return Response(draft_info(draft), headers={"ETag": f'"{draft.etag}"'})
 
 

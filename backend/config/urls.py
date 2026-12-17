@@ -10,7 +10,9 @@ from apps.accounts.models import Audit
 from apps.assets import views as assets
 from apps.catalog import public, publishing, timeline
 from apps.catalog.models import Feedback
+from apps.finance import operations as ops
 from apps.finance import views as finance
+from apps.finance.metrics import metrics
 from apps.releases import views as releases
 
 
@@ -53,6 +55,13 @@ admin = PilotAdmin()
 admin.register(Feedback, FeedbackLog)
 admin.register(Audit, AuditLog)
 api = [
+    path("metrics", metrics),
+    path("operations", ops.operations),
+    path("projects/<uuid:id>/disputes", ops.dispute),
+    path("disputes/<uuid:id>/resolve", ops.resolve),
+    path("projects/<uuid:id>/interviews", ops.interview),
+    path("allocations/<uuid:id>/settle", ops.payment),
+    path("allocations/<uuid:id>/proof", ops.proof),
     path("publishing", publishing.desk),
     path("submissions/<uuid:id>/channel", timeline.confirm),
     path("releases/<uuid:id>/submit", publishing.submit),
@@ -61,6 +70,7 @@ api = [
     path("works/<slug:slug>", public.work),
     path("works/<slug:slug>/cover.png", public.cover),
     path("works/<slug:slug>/qr.png", public.qr),
+    path("works/<slug:slug>/observe", public.observe),
     path("works/<slug:slug>/feedback", public.feedback),
     path("deliveries/<uuid:id>/face.watchface", public.deliver),
     path("imports", finance.imports),

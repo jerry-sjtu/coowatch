@@ -173,3 +173,35 @@ class Note(s.Serializer):
 def feedback(request, slug):
     Feedback.objects.create(project=published(slug), **validate(Note, request))
     return Response({"ok": True}, 201)
+
+
+class Observe(s.Serializer):
+    submission = s.UUIDField()
+    event = s.ChoiceField(choices=["detail", "start", "success", "failure"])
+    visit = s.UUIDField(required=False)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@csrf_protect
+def observe(request, slug):
+    from apps.finance.models import Observation
+
+    data = validate(Observe, request)
+    sub = get_object_or_404(
+        active(), public_id=data["submission"], publisher__project__slug=slug
+    )
+    if not eligible(sub.snapshot, sub.publisher):
+        return HttpResponseGone()
+    if data["event"] == "detail":
+        return Response({"visit": uid(Observation.objects.create(submission=sub))})
+    visit = Observation.objects.filter(public_id=data.get("visit"), submission=sub)
+    if data["event"] == "start":
+        changed = visit.update(started=True)
+    else:
+        changed = visit.filter(started=True, success=None).update(
+            success=data["event"] == "success"
+        )
+    if not changed:
+        raise s.ValidationError("请重新选择设备")
+    return Response({"ok": True})

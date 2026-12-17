@@ -36,7 +36,8 @@ def shareable(revision):
     from django.db.models import Q
 
     return (
-        not forbidden_remix(revision)
+        not revision.variant.project.frozen
+        and not forbidden_remix(revision)
         and not revision.reference_set.filter(
             Q(asset__license__isnull=True)
             | Q(asset__license__expires__lte=now())

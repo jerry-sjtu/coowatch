@@ -34,7 +34,24 @@ const current = computed(() =>
   work.value?.profiles.find((x) => x.id === work.value?.selected),
 );
 const iphone = /iPhone/.test(navigator.userAgent);
+const visit = ref(""), started = ref(false), reported = ref(false);
+async function observe(event: string) {
+  const submission = current.value?.id;
+  if (!submission) return;
+  try {
+    if (event==="detail") await api("me");
+    const result = await api<{visit?:string}>(path+"/observe", {submission,event,visit:visit.value||undefined});
+    if (current.value?.id!==submission) return;
+    if (event==="detail") visit.value=result.visit || "";
+    else if(event==="start") started.value=true;
+    else reported.value=true;
+  } catch {
+    if(event==="success" || event==="failure") notice.value="反馈未保存，请稍后重试。";
+  }
+}
 async function load() {
+  visit.value="";
+  started.value=reported.value=false;
   busy.value = true;
   notice.value = "";
   try {
@@ -51,6 +68,7 @@ async function load() {
     work.value = await api<Work>(path + "?" + query);
     choice.value = work.value.selected || "";
     device.value = current.value?.device || "";
+    if(current.value) void observe("detail");
   } catch {
     work.value = undefined;
     notice.value = "暂时无法查看此作品，请稍后刷新。";
@@ -118,7 +136,7 @@ onMounted(load);
                 免费配置 · {{ current.base }}<br />依赖与费用说明
                 {{ current.dependencies }}
               </p>
-              <a v-if="iphone" class="add" :href="work.url"
+              <a v-if="iphone" class="add" @click="observe('start')" :href="work.url"
                 >添加到 Apple Watch</a
               >
               <div v-else>
@@ -135,12 +153,19 @@ onMounted(load);
             </template>
             <template v-if="work.search"
               ><h3>在华为官方表盘市场搜索「{{ work.search }}」</h3>
+              <button v-if="visit && !started" @click="observe('start')">我开始去官方市场搜索</button>
               <p>
                 华为运动健康 → 设备 → 表盘市场。{{
                   current.price_minor ? "价格以官方页面为准" : "免费"
                 }}，请核对名称与兼容性。
               </p></template
             >
+            <div v-if="started && !reported">
+              是否已成功安装？
+              <button @click="observe('success')">已安装</button>
+              <button @click="observe('failure')">未成功</button>
+            </div>
+            <small v-if="reported">已记录安装反馈，谢谢。</small>
           </div></template
         >
         <p v-else>

@@ -48,5 +48,7 @@ class Browser(Pilot, StaticLiveServerTestCase):
             expect(page.get_by_text("打开分享页", exact=False)).to_be_visible()
             page.get_by_text("渠道对账").click()
             expect(page.get_by_text("导入华为脱敏报表")).to_be_visible()
+            page.get_by_text("结算与争议", exact=True).click()
+            expect(page.get_by_text("试点复盘",exact=True)).to_be_visible()
             self.assertFalse(errors)
             browser.close()
