@@ -107,7 +107,7 @@ class Pilot(StudioSetup):
         self.post(
             by or self.c,
             "submissions/" + uid(sub) + "/verify",
-            {"accept": accept, "reason": "已核对"},
+            {"accept": accept, "reason": "已核对", "channel_start": now().isoformat()},
             status,
         )
         sub.refresh_from_db()

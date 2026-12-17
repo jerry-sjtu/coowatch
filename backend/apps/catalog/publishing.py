@@ -19,7 +19,8 @@ from apps.studio.render import read_asset
 from apps.studio.signing import evidence, verify
 from config.api import Conflict, validate
 
-from .models import Listing, Publisher, Submission
+from .models import Listing, Publisher, PublisherLock, Submission
+from .timeline import ChannelTime, activate
 
 
 def operator(user, perm="catalog.verify_submission"):
@@ -100,6 +101,7 @@ def lock(v):
 
 class Submit(s.Serializer):
     snapshot = s.UUIDField()
+    relist_of = s.UUIDField(required=False, allow_null=True)
     external_id = s.CharField(max_length=100)
     evidence = s.CharField(max_length=500)
 
@@ -126,8 +128,11 @@ def submit(request, id):
     )
     if not authorized(p) or not snap.signer_set.filter(user=request.user).exists():
         raise PermissionDenied("须由已签署的指定发行人提交")
-    old = Submission.objects.filter(snapshot=snap).first()
-    if old:
+    prior = data.pop("relist_of", None)
+    old = Submission.objects.filter(snapshot=snap).order_by("-id").first()
+    if prior and (not old or (old.state == "withdrawn" and prior != old.public_id)):
+        raise Conflict("撤回记录已变化，请刷新")
+    if old and not (old.state == "withdrawn" and prior == old.public_id):
         if (
             old.publisher != p
             or old.external_id != data["external_id"]
@@ -139,6 +144,8 @@ def submit(request, id):
     listing, _ = Listing.objects.select_for_update().get_or_create(
         variant=v, region=d["region"]
     )
+    if p.platform == "huawei":
+        PublisherLock.acquire(p.name)
     sub = Submission.objects.create(
         snapshot=snap,
         listing=listing,
@@ -152,6 +159,8 @@ def submit(request, id):
 
 class Decision(s.Serializer):
     accept = s.BooleanField()
+    channel_start = ChannelTime(required=False)
+    previous_end = ChannelTime(required=False)
     reason = s.CharField(max_length=500)
 
 
@@ -177,6 +186,8 @@ def decide(request, id):
         if listing.generation != sub.generation:
             raise Conflict("线上版本已更换或撤回")
         sub.start = now()
+        if p.platform == "huawei":
+            activate(sub, listing, data)
         if listing.live_id:
             Submission.objects.filter(pk=listing.live_id).update(
                 end=sub.start, state="replaced"
@@ -210,6 +221,8 @@ def withdraw(request, id):
         return Response({"state": sub.state})
     if listing.live != sub:
         raise Conflict("线上版本已变化")
+    if sub.publisher.platform == "huawei":
+        PublisherLock.acquire(sub.publisher.name)
     sub.end = now()
     sub.state = "withdrawn"
     sub.withdrawal = data["reason"]
@@ -240,13 +253,12 @@ def desk(request):
             continue
         snap = v.current
         d = document(snap)
-        if (
-            d["publisher"] == p.name
-            and not Submission.objects.filter(snapshot=snap).exists()
-        ):
+        last = snap.submissions.order_by("-id").first()
+        if d["publisher"] == p.name and (last is None or last.state == "withdrawn"):
             candidates.append(
                 {
                     "release": d["release"],
+                    "relist_of": uid(last),
                     "snapshot": uid(snap),
                     "name": d["name"],
                     "platform": p.platform,
@@ -283,6 +295,9 @@ def desk(request):
                     "evidence": x.evidence,
                     "external_id": x.external_id,
                     "decision": x.decision,
+                    "channel_start": x.channel_start,
+                    "channel_end": x.channel_end,
+                    "channel_proof": x.channel_proof,
                     "withdrawal": x.withdrawal,
                     "digest": x.snapshot.digest,
                     "artifact": document(x.snapshot)["artifact"],

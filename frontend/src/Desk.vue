@@ -3,6 +3,7 @@ import { ref, onMounted, reactive } from "vue";
 import { api } from "./api";
 type Candidate = {
   release: string;
+  relist_of: string | null;
   snapshot: string;
   name: string;
   version: string;
@@ -19,6 +20,9 @@ type Submission = Candidate & {
   external_id: string;
   decision: string;
   withdrawal: string;
+  channel_start: string | null;
+  channel_end: string | null;
+  channel_proof: string;
   digest: string;
   artifact: string;
   review: boolean;
@@ -94,6 +98,21 @@ const form = reactive({
 });
 const evidence = reactive<Record<string, string>>({}),
   external = reactive<Record<string, string>>({});
+const starts = reactive<Record<string, string>>({}),
+  ends = reactive<Record<string, string>>({});
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+function timestamp(value?: string) {
+  return value ? new Date(value).toISOString() : undefined;
+}
+function confirmPeriod(r: Submission) {
+  const reason = prompt("填写渠道时间核验依据");
+  if (reason?.trim())
+    mutate("submissions/" + r.id + "/channel", {
+      channel_start: r.channel_start ? undefined : timestamp(starts[r.id]),
+      channel_end: timestamp(ends[r.id]),
+      reason,
+    });
+}
 const states: Record<string, string> = {
   reviewing: "待核验",
   live: "已上线",
@@ -149,6 +168,8 @@ function decide(r: Submission, action: string) {
   else
     mutate("submissions/" + r.id + "/verify", {
       accept: action === "accept",
+      channel_start: action === "accept" ? timestamp(starts[r.id]) : undefined,
+      previous_end: action === "accept" ? timestamp(ends[r.id]) : undefined,
       reason,
     });
 }
@@ -164,14 +185,19 @@ function pick(event: Event) {
       }).decode(await file.arrayBuffer());
     });
 }
-function review(b: Preview, l: Line, accept: boolean) {
+function review(b: Preview, l: Line, accept: boolean, resume = false) {
   const reason = prompt(
-    accept ? "已核对原件及解析摘要，填写复核依据" : "填写暂缓原因",
+    resume
+      ? "填写恢复复核依据"
+      : accept
+        ? "已核对原件及解析摘要，填写复核依据"
+        : "填写暂缓原因",
   );
   if (!reason?.trim()) return;
   run(async () => {
     batch.value = await api("imports/" + b.id + "/review", {
       line: l.id,
+      resume,
       reference: l.reference,
       reason,
       accept,
@@ -224,6 +250,7 @@ onMounted(() => run(refresh));
           @submit.prevent="
             mutate('releases/' + c.release + '/submit', {
               snapshot: c.snapshot,
+              relist_of: c.relist_of,
               external_id: external[c.snapshot],
               evidence: evidence[c.snapshot],
             })
@@ -243,7 +270,9 @@ onMounted(() => run(refresh));
             v-model="evidence[c.snapshot]"
             placeholder="上架回执或 Safari 添加实测证据编号"
           />
-          <button class="primary" :disabled="busy">提交核验</button>
+          <button class="primary" :disabled="busy">
+            {{ c.relist_of ? "按原条款重新送审" : "提交核验" }}
+          </button>
         </form>
       </article>
       <p v-if="!desk.candidates.length && !desk.submissions.length">
@@ -263,6 +292,46 @@ onMounted(() => run(refresh));
           <summary>核对摘要</summary>
           签署 {{ r.digest }}<br />终包 {{ r.artifact }}
         </details>
+        <template v-if="r.platform === 'huawei' && r.state !== 'rejected'">
+          <p v-if="r.channel_start">
+            渠道生效 {{ new Date(r.channel_start).toLocaleString() }} ·
+            {{
+              r.channel_end
+                ? new Date(r.channel_end).toLocaleString()
+                : r.state === "live"
+                  ? "生效中"
+                  : "结束时间待核验"
+            }}
+            {{ localZone }}<br />{{ r.channel_proof }}
+          </p>
+          <div
+            v-if="
+              r.review &&
+              (!r.channel_start || (r.state !== 'live' && !r.channel_end))
+            "
+          >
+            <small>请按 {{ localZone }} 填写渠道回执时间</small>
+            <label v-if="!r.channel_start"
+              >实际生效时间
+              <input type="datetime-local" step="1" v-model="starts[r.id]"
+            /></label>
+            <label v-if="r.state !== 'live'"
+              >{{
+                r.state === "reviewing"
+                  ? "旧版结束时间（同一作品连续切换时可留空）"
+                  : "实际结束时间"
+              }}
+              <input type="datetime-local" step="1" v-model="ends[r.id]"
+            /></label>
+            <button
+              v-if="r.state !== 'reviewing'"
+              :disabled="busy"
+              @click="confirmPeriod(r)"
+            >
+              核验渠道时间
+            </button>
+          </div>
+        </template>
         <nav v-if="r.state === 'reviewing' && r.review">
           <button class="primary" @click="decide(r, 'accept')">核验上线</button
           ><button @click="decide(r, 'reject')">驳回</button>
@@ -353,20 +422,29 @@ onMounted(() => run(refresh));
           </div>
           <small>{{ l.snapshot }}</small>
           <nav v-if="batch.review && l.status !== '已入账'">
-            <input
-              v-if="!l.source"
-              v-model="l.reference"
-              placeholder="人工查重后的唯一编号"
-            />
             <button
-              :disabled="busy || !l.snapshot || (!l.source && !l.reference)"
-              @click="review(batch, l, true)"
+              v-if="l.status === '已暂缓'"
+              :disabled="busy"
+              @click="review(batch, l, false, true)"
             >
-              确认入账
+              恢复复核
             </button>
-            <button :disabled="busy" @click="review(batch, l, false)">
-              暂缓
-            </button>
+            <template v-else>
+              <input
+                v-if="!l.source"
+                v-model="l.reference"
+                placeholder="人工查重后的唯一编号"
+              />
+              <button
+                :disabled="busy || !l.snapshot || (!l.source && !l.reference)"
+                @click="review(batch, l, true)"
+              >
+                确认入账
+              </button>
+              <button :disabled="busy" @click="review(batch, l, false)">
+                暂缓
+              </button></template
+            >
           </nav>
         </section>
       </article>

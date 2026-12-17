@@ -24,7 +24,8 @@ class Batch(Entry):
 class SourceLine(Entry):
     batch = m.ForeignKey(Batch, on_delete=m.PROTECT, related_name="lines")
     number = m.PositiveIntegerField()
-    source = m.CharField(max_length=100, blank=True)
+    source = m.CharField(max_length=100, blank=True, db_index=True)
+    held = m.BooleanField(default=False)
     external_id = m.CharField(max_length=100)
     region = m.CharField(max_length=64)
     sold_at = m.DateTimeField(null=True)

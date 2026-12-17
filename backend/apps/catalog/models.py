@@ -38,7 +38,9 @@ class Listing(Entry):
 
 class Submission(Entry):
     listing = m.ForeignKey(Listing, on_delete=m.PROTECT)
-    snapshot = m.OneToOneField("studio.Snapshot", on_delete=m.PROTECT)
+    snapshot = m.ForeignKey(
+        "studio.Snapshot", on_delete=m.PROTECT, related_name="submissions"
+    )
     publisher = m.ForeignKey(Publisher, on_delete=m.PROTECT)
     generation = m.PositiveIntegerField()
     external_id = m.CharField(max_length=100)
@@ -48,14 +50,30 @@ class Submission(Entry):
     decision = m.CharField(max_length=500, blank=True)
     start = m.DateTimeField(null=True)
     end = m.DateTimeField(null=True)
+    channel_start = m.DateTimeField(null=True)
+    channel_end = m.DateTimeField(null=True)
+    channel_proof = m.CharField(max_length=500, blank=True)
     withdrawal = m.CharField(max_length=500, blank=True)
 
     class Meta:
         permissions = [("verify_submission", "核验上线证据")]
-        indexes = [m.Index(fields=["external_id", "start", "end"])]
+        indexes = [
+            m.Index(fields=["external_id", "start", "end"]),
+            m.Index(fields=["external_id", "channel_start", "channel_end"]),
+        ]
 
 
 class Feedback(Entry):
     project = m.ForeignKey("projects.Project", on_delete=m.PROTECT)
     device = m.CharField(max_length=100)
     message = m.CharField(max_length=500)
+
+
+class PublisherLock(m.Model):
+    """Serialize channel intervals, imports and postings for one legal issuer."""
+
+    name = m.CharField(max_length=100, primary_key=True)
+
+    @classmethod
+    def acquire(cls, name):
+        cls.objects.select_for_update().get_or_create(name=name)

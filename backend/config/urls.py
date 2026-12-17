@@ -8,7 +8,7 @@ from django.views.generic import TemplateView
 from apps.accounts import views as auth
 from apps.accounts.models import Audit
 from apps.assets import views as assets
-from apps.catalog import public, publishing
+from apps.catalog import public, publishing, timeline
 from apps.catalog.models import Feedback
 from apps.finance import views as finance
 from apps.releases import views as releases
@@ -54,6 +54,7 @@ admin.register(Feedback, FeedbackLog)
 admin.register(Audit, AuditLog)
 api = [
     path("publishing", publishing.desk),
+    path("submissions/<uuid:id>/channel", timeline.confirm),
     path("releases/<uuid:id>/submit", publishing.submit),
     path("submissions/<uuid:id>/verify", publishing.decide),
     path("listings/<uuid:id>/withdraw", publishing.withdraw),
