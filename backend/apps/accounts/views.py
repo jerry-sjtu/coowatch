@@ -164,7 +164,12 @@ def establish(request, entry, uid):
         else:
             if request.session.pop("reauth_until", 0) < now().timestamp():
                 return rejected(request, p, "reauth")
-            grant, _ = Admission.objects.select_for_update().get_or_create(
+            if (
+                SocialAccount.objects.filter(**identity).exists()
+                or user.socialaccount_set.filter(provider=p).exists()
+            ):
+                return rejected(request, p)
+            grant, created = Admission.objects.select_for_update().get_or_create(
                 **identity,
                 defaults={"display_name": user.first_name, "bound_user": user},
             )
@@ -173,8 +178,9 @@ def establish(request, entry, uid):
                 or grant.bound_user_id != user.pk
                 or grant.uid != uid
                 or SocialAccount.objects.filter(**identity).exists()
-                or user.socialaccount_set.filter(provider=p).exists()
             ):
+                if created:
+                    grant.delete()
                 return rejected(request, p)
             SocialAccount.objects.create(user=user, **identity)
     audit(request, "auth." + entry.purpose, p)

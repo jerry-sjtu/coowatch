@@ -1,6 +1,7 @@
+import signal
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
-from threading import Event
+from threading import Event, current_thread, main_thread
 
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connections
@@ -37,15 +38,30 @@ class Command(BaseCommand):
 
     def handle(self, once, queue, **kwargs):
         stop = Event()
-        if queue != "all":
-            return consume(QUEUES[queue], once, stop)
-        with ThreadPoolExecutor(max_workers=len(QUEUES)) as pool:
-            tasks = [pool.submit(consume, take, once, stop) for take in QUEUES.values()]
-            try:
-                if not once:
-                    wait(tasks, return_when=FIRST_COMPLETED)
+        previous = {}
+        try:
+            if current_thread() is main_thread():
+                def shutdown(signum, frame):
                     stop.set()
-                for task in tasks:
-                    task.result()
-            finally:
-                stop.set()
+
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    previous[sig] = signal.signal(sig, shutdown)
+            if queue != "all":
+                return consume(QUEUES[queue], once, stop)
+            with ThreadPoolExecutor(max_workers=len(QUEUES)) as pool:
+                tasks = [
+                    pool.submit(consume, take, once, stop)
+                    for take in QUEUES.values()
+                ]
+                try:
+                    if not once:
+                        wait(tasks, return_when=FIRST_COMPLETED)
+                        stop.set()
+                    for task in tasks:
+                        task.result()
+                finally:
+                    stop.set()
+        finally:
+            stop.set()
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)

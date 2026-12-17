@@ -1,4 +1,6 @@
+import logging
 import os
+import re
 from pathlib import Path
 
 import pymysql
@@ -10,7 +12,11 @@ DEBUG = env("DEBUG") == "1"
 SECRET_KEY = env("SECRET_KEY", "development-only" if DEBUG else "")
 if not SECRET_KEY:
     raise ImproperlyConfigured("Set SECRET_KEY")
-ALLOWED_HOSTS = env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+    if h.strip()
+]
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -100,9 +106,14 @@ SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
 SECURE_SSL_REDIRECT = not DEBUG
+SECURE_REDIRECT_EXEMPT = [r"^healthz$"]
 SECURE_REFERRER_POLICY = "no-referrer"
 if env("TRUST_HTTPS_PROXY") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+if _csrf_origins := [
+    o.strip() for o in env("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
+]:
+    CSRF_TRUSTED_ORIGINS = _csrf_origins
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework.authentication.SessionAuthentication"
@@ -131,13 +142,54 @@ OAUTH["apple"].update(
     kid=env("APPLE_KEY_ID"),
     secret=env("APPLE_PRIVATE_KEY", "").replace("\\n", "\n"),
 )
-# Keep OAuth callback parameters out of Django development and error logs.
+
+
+class StripQueryStringFilter(logging.Filter):
+    _pattern = re.compile(r"\?[^\s\"'<>]+")
+
+    @classmethod
+    def _clean(cls, value):
+        return cls._pattern.sub("", value) if isinstance(value, str) else value
+
+    def filter(self, record):
+        record.msg = self._clean(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._clean(arg) for arg in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: self._clean(v) for k, v in record.args.items()}
+        elif isinstance(record.args, str):
+            record.args = self._clean(record.args)
+        if isinstance(record.exc_text, str):
+            record.exc_text = self._clean(record.exc_text)
+        return True
+
+
+# Strip OAuth callback query parameters while preserving 500 error tracebacks.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
+    "filters": {
+        "strip_query": {"()": StripQueryStringFilter},
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "filters": ["strip_query"],
+        },
+    },
     "loggers": {
-        "django.server": {"handlers": [], "propagate": False},
-        "django.request": {"handlers": [], "propagate": False},
+        "django.server": {
+            "handlers": ["console"],
+            "level": "WARNING",
+            "filters": ["strip_query"],
+            "propagate": False,
+        },
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "filters": ["strip_query"],
+            "propagate": False,
+        },
     },
 }
 ACCOUNT_EMAIL_VERIFICATION = "none"

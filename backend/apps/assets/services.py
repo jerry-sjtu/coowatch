@@ -15,6 +15,9 @@ from . import storage
 from .models import Asset, Verification
 
 MAX_SIZE = 32 * 1024 * 1024
+MAX_ARCHIVE_FILES = 2048
+MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+ARCHIVE_CHUNK_SIZE = 64 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -48,12 +51,24 @@ def verify(kind, data):
             raise ValueError("invalid_archive")
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             files = archive.infolist()
-            if len(files) > 2048 or sum(f.file_size for f in files) > 128 * 1024 * 1024:
+            if (
+                len(files) > MAX_ARCHIVE_FILES
+                or sum(f.file_size for f in files) > MAX_ARCHIVE_BYTES
+            ):
                 raise ValueError("archive_limits")
             names = {f.filename.lower() for f in files if not f.is_dir()}
             marker = {"huawei": "description.xml", "apple": "face.json"}[kind]
-            if marker not in names or archive.testzip() is not None:
+            if marker not in names:
                 raise ValueError("invalid_package")
+            total = 0
+            for info in files:
+                if info.is_dir():
+                    continue
+                with archive.open(info) as member:
+                    while chunk := member.read(ARCHIVE_CHUNK_SIZE):
+                        total += len(chunk)
+                        if total > MAX_ARCHIVE_BYTES:
+                            raise ValueError("archive_limits")
     except (
         zipfile.BadZipFile,
         RuntimeError,

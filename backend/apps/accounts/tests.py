@@ -1,12 +1,19 @@
+import logging
 from datetime import timedelta
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import jwt
+from allauth.socialaccount.models import SocialAccount
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.conf import settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils.timezone import now
 
+from config.settings import StripQueryStringFilter
+
 from . import providers
+from .models import Admission, User
 
 
 class ProviderTests(SimpleTestCase):
@@ -72,3 +79,127 @@ class ProviderTests(SimpleTestCase):
             self.assertEqual(
                 providers.exchange(self.request, "github", "code", "n"), "123"
             )
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    OAUTH={p: {"id": "test", "secret": "test"} for p in ("github", "google", "apple")},
+)
+class BindAdmissionTests(TestCase):
+    def _oauth(self, provider, uid, purpose="login"):
+        start = self.client.post(f"/auth/{provider}/start", {"purpose": purpose})
+        self.assertEqual(start.status_code, 302)
+        state = parse_qs(urlsplit(start.url).query)["state"][0]
+        with patch("apps.accounts.providers.exchange", return_value=uid):
+            return self.client.get(
+                f"/auth/{provider}/callback", {"state": state, "code": "test-code"}
+            )
+
+    def test_failed_bind_duplicate_provider_leaves_no_orphan_admission(self):
+        Admission.objects.create(
+            provider="github", uid="123", display_name="林", initial_role="owner"
+        )
+        self.assertEqual(self._oauth("github", "123", "login").url, "/")
+        self.assertEqual(self._oauth("github", "123", "reauth").url, "/?auth=reauth")
+
+        # User already has github bound; trying to bind another github uid must fail
+        # without leaving an orphan Admission row for ("github", "456").
+        response = self._oauth("github", "456", "bind")
+        self.assertEqual(response.url, "/?auth=denied")
+        self.assertFalse(
+            Admission.objects.filter(provider="github", uid="456").exists()
+        )
+        self.assertEqual(Admission.objects.count(), 1)
+        self.assertEqual(SocialAccount.objects.count(), 1)
+
+    def test_failed_bind_identity_owned_by_other_user_leaves_no_orphan_admission(self):
+        Admission.objects.create(
+            provider="github", uid="123", display_name="林", initial_role="owner"
+        )
+        other = User.objects.create_user(username="other", first_name="他")
+        SocialAccount.objects.create(user=other, provider="google", uid="taken-uid")
+
+        self.assertEqual(self._oauth("github", "123", "login").url, "/")
+        self.assertEqual(self._oauth("github", "123", "reauth").url, "/?auth=reauth")
+
+        response = self._oauth("google", "taken-uid", "bind")
+        self.assertEqual(response.url, "/?auth=denied")
+        self.assertFalse(
+            Admission.objects.filter(provider="google", uid="taken-uid").exists()
+        )
+        self.assertEqual(Admission.objects.count(), 1)
+
+
+class SecurityAndLoggingTests(SimpleTestCase):
+    @override_settings(SECURE_SSL_REDIRECT=True)
+    def test_healthz_exempt_from_ssl_redirect(self):
+        health = self.client.get("/healthz")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json(), {"ok": True})
+        other = self.client.get("/api/v1/me")
+        self.assertEqual(other.status_code, 301)
+
+    def test_strip_query_string_filter_sanitizes_records(self):
+        flt = StripQueryStringFilter()
+
+        record_msg = logging.LogRecord(
+            "django.request",
+            logging.ERROR,
+            __file__,
+            1,
+            "Internal Server Error: /auth/google/callback?code=secret&state=xyz",
+            (),
+            None,
+        )
+        self.assertTrue(flt.filter(record_msg))
+        self.assertEqual(
+            record_msg.getMessage(), "Internal Server Error: /auth/google/callback"
+        )
+
+        record_args = logging.LogRecord(
+            "django.server",
+            logging.WARNING,
+            __file__,
+            1,
+            '"%s" %d %d',
+            ("GET /auth/github/callback?code=secret&state=xyz HTTP/1.1", 500, 128),
+            None,
+        )
+        self.assertTrue(flt.filter(record_args))
+        self.assertEqual(
+            record_args.getMessage(),
+            '"GET /auth/github/callback HTTP/1.1" 500 128',
+        )
+
+        record_dict = logging.LogRecord(
+            "django.request",
+            logging.ERROR,
+            __file__,
+            1,
+            "Error on %(path)s (status %(code)d)",
+            {"path": "/auth/google/callback?code=secret&state=xyz", "code": 500},
+            None,
+        )
+        self.assertTrue(flt.filter(record_dict))
+        self.assertEqual(
+            record_dict.getMessage(),
+            "Error on /auth/google/callback (status 500)",
+        )
+
+    def test_django_request_logger_logs_500_without_oauth_query_params(self):
+        self.assertTrue(settings.LOGGING["loggers"]["django.request"]["handlers"])
+        logger = logging.getLogger("django.request")
+        with self.assertLogs("django.request", level="ERROR") as captured:
+            try:
+                raise RuntimeError("database boom")
+            except RuntimeError:
+                logger.error(
+                    "Internal Server Error: %s",
+                    "/auth/google/callback?code=secret&state=xyz",
+                    exc_info=True,
+                )
+        joined = "\n".join(captured.output)
+        self.assertIn("Internal Server Error: /auth/google/callback", joined)
+        self.assertIn("RuntimeError: database boom", joined)
+        self.assertNotIn("secret", joined)
+        self.assertNotIn("state=xyz", joined)
