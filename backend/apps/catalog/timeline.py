@@ -11,7 +11,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from apps.accounts.views import audit
+from apps.projects.models import Project
 from apps.studio.design import uid
+from apps.studio.models import Variant
 from config.api import Conflict, validate
 
 from .models import PublisherLock, Submission
@@ -50,14 +52,11 @@ def check_interval(sub, start, end):
 
 
 def activate(sub, listing, data):
+    """Caller must hold Project -> Variant -> sorted PublisherLock(s)."""
     start = data.get("channel_start")
     if not start:
         raise s.ValidationError("华为上线须提供渠道实际生效时间")
     old = listing.live
-    for name in sorted(
-        {sub.publisher.name, old.publisher.name if old else sub.publisher.name}
-    ):
-        PublisherLock.acquire(name)
     if old:
         if not old.channel_start:
             raise Conflict("请先补录原版本的渠道时间")
@@ -93,12 +92,24 @@ def confirm(request, id):
     ):
         raise PermissionDenied()
     data = validate(Confirmation, request)
+    ref = get_object_or_404(
+        Submission.objects.select_related("listing__variant", "publisher"),
+        public_id=id,
+        start__isnull=False,
+    )
+    if ref.publisher.user_id == request.user.pk or ref.publisher.platform != "huawei":
+        raise PermissionDenied()
+    v = ref.listing.variant
+    Project.objects.select_for_update().get(pk=v.project_id)
+    Variant.objects.select_for_update().get(pk=v.pk)
+    PublisherLock.acquire(ref.publisher.name)
     sub = get_object_or_404(
-        Submission.objects.select_for_update(), public_id=id, start__isnull=False
+        Submission.objects.select_for_update().select_related("listing", "publisher"),
+        pk=ref.pk,
+        start__isnull=False,
     )
     if sub.publisher.user_id == request.user.pk or sub.publisher.platform != "huawei":
         raise PermissionDenied()
-    PublisherLock.acquire(sub.publisher.name)
     start = data.get("channel_start", sub.channel_start)
     end = data.get("channel_end")
     if (

@@ -35,6 +35,26 @@ def period_of(sold_at):
     return sold_at.astimezone(SETTLEMENT_ZONE).strftime("%Y-%m")
 
 
+def period_window(period):
+    start = datetime.strptime(period, "%Y-%m").replace(tzinfo=SETTLEMENT_ZONE)
+    end = (start + timedelta(days=32)).replace(day=1)
+    return start, end
+
+
+def row_periods(period, sold_at):
+    return {period, period_of(sold_at)} if sold_at else {period}
+
+
+def period_filter(periods, prefix=""):
+    query = Q()
+    for period in sorted(periods):
+        start, end = period_window(period)
+        query |= Q(**{f"{prefix}batch__period": period}) | Q(
+            **{f"{prefix}sold_at__gte": start, f"{prefix}sold_at__lt": end}
+        )
+    return query
+
+
 def reviewer(user):
     return operator(user, "finance.review_batch")
 
@@ -142,10 +162,11 @@ class Reconciliation:
         # Old imports used the offset printed on the CSV. Include those rows
         # when their actual sale instant falls inside this settlement month.
         # Boundaries are UTC instants, including at a year rollover.
-        start = datetime.strptime(batch.period, "%Y-%m").replace(tzinfo=SETTLEMENT_ZONE)
-        end = (start + timedelta(days=32)).replace(day=1)
+        periods = {batch.period} | {
+            period_of(row.sold_at) for row in rows if row.sold_at
+        }
         peers = SourceLine.objects.filter(
-            Q(batch__period=batch.period) | Q(sold_at__gte=start, sold_at__lt=end),
+            period_filter(periods),
             batch__publisher=batch.publisher,
             batch__simulation=batch.simulation,
             dismissed=False,
@@ -155,32 +176,37 @@ class Reconciliation:
         self.holds = {}
         self.anonymous_holds = {}
         self.unidentified = {}
-        for ref, held, origin, *values in peers.filter(
+        for ref, held, origin, peer_period, *values in peers.filter(
             Q(source__in=references) | Q(held=True)
-        ).values_list("source", "held", "batch__public_id", *fields):
+        ).values_list("source", "held", "batch__public_id", "batch__period", *fields):
             item = tuple(values)
-            if ref:
-                self.signatures[ref].add(item)
-            if held:
+            for month in row_periods(peer_period, values[2]):
                 if ref:
-                    self.holds[ref] = str(origin)
-                else:
-                    self.unidentified[item] = str(origin)
-                # An unidentified copy must not bypass a hold by omitting
-                # the source ID or by assigning a manual reference.
-                self.anonymous_holds[item] = str(origin)
+                    self.signatures[month, ref].add(item)
+                if held:
+                    if ref:
+                        self.holds[month, ref] = str(origin)
+                    else:
+                        self.unidentified[month, item] = str(origin)
+                    # An unidentified copy must not bypass a hold by omitting
+                    # the source ID or by assigning a manual reference.
+                    self.anonymous_holds[month, item] = str(origin)
         self.posted = defaultdict(set)
-        for ref, *values in peers.filter(posting__reference__in=references).values_list(
-            "posting__reference", *fields
-        ):
-            self.posted[ref].add(tuple(values))
+        self.posted_authors = defaultdict(set)
+        for ref, peer_period, author_id, *values in peers.filter(
+            posting__reference__in=references
+        ).values_list("posting__reference", "batch__period", "batch__author_id", *fields):
+            item = tuple(values)
+            for month in row_periods(peer_period, values[2]):
+                self.posted[month, ref].add(item)
+                self.posted_authors[month, ref].add(author_id)
         self.intervals = defaultdict(list)
         self.unverified = set()
         candidates = Submission.objects.filter(
             publisher__name=batch.publisher,
             publisher__platform="huawei",
             external_id__in={r.external_id for r in rows},
-            state__in=["live", "withdrawn", "replaced", "reviewing"],
+            state__in=["live", "withdrawn", "replaced"],
         ).select_related("listing", "snapshot", "publisher")
         for sub in candidates:
             group = (sub.external_id, sub.listing.region)
@@ -191,12 +217,58 @@ class Reconciliation:
             else:
                 self.intervals[group].append(sub)
 
+    def posted_for(self, row, reference):
+        return set().union(
+            *(
+                self.posted[month, reference]
+                for month in row_periods(self.batch.period, row.sold_at)
+            )
+        )
+
+    def posted_authors_for(self, row, reference):
+        return set().union(
+            *(
+                self.posted_authors[month, reference]
+                for month in row_periods(self.batch.period, row.sold_at)
+            )
+        )
+
+    def signatures_for(self, row, reference):
+        return set().union(
+            *(
+                self.signatures[month, reference]
+                for month in row_periods(self.batch.period, row.sold_at)
+            )
+        )
+
+    def dismissible(self, row, user):
+        if (
+            not row.source
+            or row.dismissed
+            or row.held
+            or hasattr(row, "posting")
+            or not reviewer(user)
+            or self.batch.author_id == user.pk
+        ):
+            return False
+        posted = self.posted_for(row, row.source)
+        if not (posted - {signature(row, self.batch.currency)}):
+            return False
+        return user.pk not in self.posted_authors_for(row, row.source)
+
     def hold_origin(self, row, reference):
-        origin = self.holds.get(reference)
-        if origin:
-            return origin
+        months = sorted(row_periods(self.batch.period, row.sold_at))
+        for month in months:
+            origin = self.holds.get((month, reference))
+            if origin:
+                return origin
         candidates = self.unidentified if row.source else self.anonymous_holds
-        return candidates.get(signature(row, self.batch.currency))
+        sig = signature(row, self.batch.currency)
+        for month in months:
+            origin = candidates.get((month, sig))
+            if origin:
+                return origin
+        return None
 
     def match(self, row, reference):
         batch = self.batch
@@ -206,8 +278,8 @@ class Reconciliation:
             return None, "历史账期不符，请按北京时间重新导入"
         if reference:
             fields = signature(row, batch.currency)
-            old = self.posted[reference]
-            if (self.signatures[reference] | old) - {fields}:
+            old = self.posted_for(row, reference)
+            if (self.signatures_for(row, reference) | old) - {fields}:
                 return None, "同一来源数据不一致"
             if old:
                 return None, "重复"
@@ -298,13 +370,7 @@ def preview(b, user):
                 "sold_at": row.sold_at,
                 "net_minor": row.net_minor,
                 "status": status,
-                "can_dismiss": bool(
-                    row.source
-                    and not row.dismissed
-                    and not row.held
-                    and not hasattr(row, "posting")
-                    and context.posted[row.source] - {signature(row, b.currency)}
-                ),
+                "can_dismiss": context.dismissible(row, user),
                 "hold_batch": context.hold_origin(row, row.source),
                 "reason": row.reason,
                 "snapshot": uid(sub.snapshot) if sub else None,
@@ -430,11 +496,14 @@ class Decision(s.Serializer):
 @api_view(["POST"])
 @transaction.atomic
 def review(request, id):
-    b = get_object_or_404(Batch.objects.select_for_update(), public_id=id)
-    if not reviewer(request.user) or b.author == request.user:
+    batch = get_object_or_404(Batch, public_id=id)
+    if not reviewer(request.user) or batch.author_id == request.user.pk:
         raise PermissionDenied("需由独立复核员确认")
     data = validate(Decision, request)
-    PublisherLock.acquire(b.publisher)
+    PublisherLock.acquire(batch.publisher)
+    b = get_object_or_404(Batch.objects.select_for_update(), pk=batch.pk)
+    if b.author_id == request.user.pk:
+        raise PermissionDenied("需由独立复核员确认")
     rows = list(b.lines.order_by("number"))
     if (
         b.file_hash != data["file_hash"]
@@ -450,16 +519,21 @@ def review(request, id):
     if data["dismiss"]:
         if data["accept"] or data["resume"] or row.held or not row.source:
             raise Conflict("仅可单独排除未暂缓的冲突来源")
-        existing = (
-            Posting.objects.select_related("line__batch")
-            .filter(source_key=key(b, row.source))
-            .first()
+        existing = list(
+            Posting.objects.select_related("line__batch").filter(
+                period_filter(row_periods(b.period, row.sold_at), prefix="line__"),
+                line__batch__publisher=b.publisher,
+                line__batch__simulation=b.simulation,
+                reference=row.source,
+            )
         )
+        row_sig = signature(row, b.currency)
         if (
             not existing
-            or existing.line.batch.author_id == request.user.pk
-            or signature(existing.line, existing.line.batch.currency)
-            == signature(row, b.currency)
+            or any(p.line.batch.author_id == request.user.pk for p in existing)
+            or not any(
+                signature(p.line, p.line.batch.currency) != row_sig for p in existing
+            )
         ):
             raise Conflict("请由独立复核员核对已入账来源")
         row.dismissed = True

@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from .models import Posting, SourceLine
-from .views import period_of, signature
+from .views import row_periods, signature
 
 
 def blocked_sales(sales):
@@ -16,9 +16,10 @@ def blocked_sales(sales):
     expected = defaultdict(list)
     for post in [*sales.values(), *refunds]:
         b = post.line.batch
-        expected[b.publisher, b.period, post.reference].append(
-            (post.original_id or post.pk, signature(post.line, b.currency))
-        )
+        for month in row_periods(b.period, post.line.sold_at):
+            expected[b.publisher, month, post.reference].append(
+                (post.original_id or post.pk, signature(post.line, b.currency))
+            )
     # Mirror the reconciliation calendar, including legacy offset-based reports.
     rows = SourceLine.objects.filter(
         batch__simulation=False,
@@ -38,8 +39,7 @@ def blocked_sales(sales):
     )
     blocked = set()
     for publisher, period, source, external, region, sold, net, currency, held in rows:
-        periods = {period, period_of(sold)} if sold else {period}
-        for month in periods:
+        for month in row_periods(period, sold):
             for sale, fields in expected.get((publisher, month, source), ()):
                 if held or fields != (external, region, sold, net, currency):
                     blocked.add(sale)

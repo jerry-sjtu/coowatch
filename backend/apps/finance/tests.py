@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from django.db import connection
+from django.db.models.query import QuerySet
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
@@ -243,3 +245,211 @@ class ReconciliationTests(Pilot, TestCase):
         )
         self.assertEqual(other["lines"][0]["status"], "来源已暂缓")
         self.review(other, 409, snapshot=uid(sub.snapshot), reference="manual")
+
+    def test_reviewing_submission_does_not_block_reconciliation(self):
+        old = self.candidate()
+        sale = now() - timedelta(hours=1)
+        self.approve_at(old, (sale - timedelta(hours=1)).isoformat())
+        pending = self.candidate("2")
+        self.assertEqual(pending.state, "reviewing")
+        self.assertIsNone(pending.channel_start)
+        batch = self.post(self.a, "imports", self.report([sale]))
+        row = batch["lines"][0]
+        self.assertEqual(row["status"], "可入账")
+        self.assertEqual(row["snapshot"], uid(old.snapshot))
+        self.assertEqual(self.review(batch)["posted"], 101)
+        # Also works when a withdrawn submission has a verified interval and a new one is reviewing.
+        self.withdraw(old)
+        self.post(
+            self.c,
+            "submissions/" + uid(old) + "/channel",
+            {"channel_end": now().isoformat(), "reason": "渠道下架"},
+        )
+        batch2 = self.post(self.a, "imports", self.report([sale], prefix="B"))
+        self.assertEqual(batch2["lines"][0]["status"], "可入账")
+        self.assertEqual(self.review(batch2)["posted"], 101)
+
+    def test_lock_ordering_across_catalog_and_finance(self):
+        from apps.catalog.models import Publisher, PublisherLock
+        from apps.finance.models import Allocation
+
+        rank = {
+            "Project": 1,
+            "Variant": 2,
+            "PublisherLock": 3,
+            "Snapshot": 4,
+            "Publisher": 5,
+            "Listing": 6,
+            "Submission": 7,
+            "Batch": 7,
+            "SourceLine": 8,
+            "Posting": 9,
+            "Allocation": 10,
+            "Settlement": 11,
+        }
+        original = QuerySet.select_for_update
+        original_acquire = PublisherLock.acquire
+
+        def record_locks(fn):
+            locks = []
+            acquired = []
+
+            def spy(qs, *args, **kwargs):
+                locks.append(qs.model.__name__)
+                return original(qs, *args, **kwargs)
+
+            def spy_acquire(name):
+                acquired.append(name)
+                return original_acquire(name)
+
+            with (
+                patch.object(QuerySet, "select_for_update", spy),
+                patch.object(PublisherLock, "acquire", side_effect=spy_acquire),
+            ):
+                result = fn()
+            relevant = [name for name in locks if name in rank]
+            self.assertTrue(relevant)
+            orders = [rank[name] for name in relevant]
+            self.assertEqual(orders, sorted(orders), f"Out-of-order locks: {relevant}")
+            return result, relevant, acquired
+
+        old = self.candidate()
+        _, verify_locks, _ = record_locks(lambda: self.verify(old))
+        self.assertLess(
+            verify_locks.index("PublisherLock"), verify_locks.index("Submission")
+        )
+        # Replace live submission under a second publisher name to verify sorted PublisherLocks.
+        from apps.releases.tests import archive, photo
+        from apps.studio.jobs import work
+
+        Publisher.objects.create(
+            user=self.a,
+            project=self.project,
+            name="A发行",
+            platform="huawei",
+            proof="核验",
+        )
+        rel = self.post(
+            self.a,
+            "releases",
+            {
+                "project": self.p,
+                "name": "潮汐",
+                "platform": "huawei",
+                "revision": self.rev,
+                "version": "2",
+                "artifact": self.upload("huawei", archive("huawei") + b"2"),
+                "publisher": "A发行",
+                "region": "CN",
+            },
+        )
+        r = "releases/" + rel["id"]
+        self.post(
+            self.a,
+            r + "/tests",
+            {
+                "device": "pilot",
+                "watch_os": "1",
+                "photo": self.upload("photo", photo()),
+                "tested_at": now().isoformat(),
+                "result": "pass",
+                "notes": "确认",
+            },
+        )
+        job = self.post(
+            self.a,
+            r + "/preflight",
+            {
+                "revision": self.rev,
+                "price_minor": 100,
+                "currency": "CNY",
+                "publisher": "A发行",
+                "region": "CN",
+            },
+        )
+        self.assertTrue(work())
+        snap = self.post(
+            self.a,
+            r + "/snapshots",
+            {
+                "job": job["id"],
+                "differences": "一致",
+                "shares": {uid(self.a): 6000, uid(self.b): 4000},
+                "fee_bps": 2000,
+                "agreement": "协议",
+            },
+        )
+        for u in [self.a, self.b]:
+            self.post(u, "snapshots/" + snap["id"] + "/approve", snap)
+        submitted, submit_locks, _ = record_locks(
+            lambda: self.post(
+                self.a,
+                r + "/submit",
+                {"snapshot": snap["id"], "external_id": "HW002", "evidence": "回执"},
+            )
+        )
+        self.assertLess(
+            submit_locks.index("PublisherLock"), submit_locks.index("Snapshot")
+        )
+        switch_at = now().isoformat()
+        _, replace_locks, acquired_names = record_locks(
+            lambda: self.post(
+                self.c,
+                "submissions/" + submitted["id"] + "/verify",
+                {
+                    "accept": True,
+                    "reason": "更换主体",
+                    "channel_start": switch_at,
+                    "previous_end": switch_at,
+                },
+            )
+        )
+        self.assertEqual(acquired_names, sorted(["A发行", "设计师"]))
+        self.assertLess(
+            replace_locks.index("PublisherLock"), replace_locks.index("Listing")
+        )
+
+        sale = now()
+        batch = self.post(
+            self.a,
+            "imports",
+            {
+                "publisher": "A发行",
+                "period": period_of(sale),
+                "currency": "CNY",
+                "simulation": False,
+                "csv": HEADER + f"\nS1,HW002,CN,{sale.isoformat()},100",
+            },
+        )
+        _, review_locks, _ = record_locks(lambda: self.review(batch))
+        self.assertLess(
+            review_locks.index("PublisherLock"), review_locks.index("Batch")
+        )
+        alloc = Allocation.objects.get(party=uid(self.b))
+        _, pay_locks, _ = record_locks(
+            lambda: self.post(
+                self.a,
+                f"allocations/{uid(alloc)}/settle",
+                {"action": "prepare", "amount": alloc.amount},
+            )
+        )
+        self.assertLess(pay_locks.index("Project"), pay_locks.index("PublisherLock"))
+        self.assertLess(pay_locks.index("PublisherLock"), pay_locks.index("Posting"))
+        new_sub = old.listing.submission_set.get(public_id=submitted["id"])
+        _, withdraw_locks, _ = record_locks(lambda: self.withdraw(new_sub))
+        self.assertLess(
+            withdraw_locks.index("PublisherLock"), withdraw_locks.index("Listing")
+        )
+        _, confirm_locks, _ = record_locks(
+            lambda: self.post(
+                self.c,
+                "submissions/" + uid(new_sub) + "/channel",
+                {"channel_end": now().isoformat(), "reason": "下架"},
+            )
+        )
+        self.assertLess(
+            confirm_locks.index("Project"), confirm_locks.index("PublisherLock")
+        )
+        self.assertLess(
+            confirm_locks.index("PublisherLock"), confirm_locks.index("Submission")
+        )

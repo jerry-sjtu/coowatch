@@ -131,10 +131,23 @@ class Submit(s.Serializer):
 def submit(request, id):
     data = validate(Submit, request)
     r = get_object_or_404(Release, public_id=id)
+    snap_id = data.pop("snapshot")
+    snap_ref = get_object_or_404(Snapshot, public_id=snap_id, inspection__release=r)
+    d = document(snap_ref)
+    get_object_or_404(
+        Publisher,
+        project=r.project,
+        platform=r.platform,
+        user=request.user,
+        name=d["publisher"],
+        enabled=True,
+    )
     v = lock(get_object_or_404(Variant, project=r.project, platform=r.platform))
+    if r.platform == "huawei":
+        PublisherLock.acquire(d["publisher"])
     snap = get_object_or_404(
         Snapshot.objects.select_for_update(),
-        public_id=data.pop("snapshot"),
+        pk=snap_ref.pk,
         inspection__release=r,
     )
     d = document(snap)
@@ -164,8 +177,6 @@ def submit(request, id):
     listing, _ = Listing.objects.select_for_update().get_or_create(
         variant=v, region=d["region"]
     )
-    if p.platform == "huawei":
-        PublisherLock.acquire(p.name)
     sub = Submission.objects.create(
         snapshot=snap,
         listing=listing,
@@ -190,8 +201,26 @@ def decide(request, id):
     if not operator(request.user):
         raise PermissionDenied()
     data = validate(Decision, request)
-    v = lock(get_object_or_404(Submission, public_id=id).listing.variant)
-    sub = Submission.objects.select_for_update().get(public_id=id)
+    ref = get_object_or_404(
+        Submission.objects.select_related("listing__variant", "publisher"),
+        public_id=id,
+    )
+    if ref.publisher.user_id == request.user.pk:
+        raise PermissionDenied("请由另一位审核员核验")
+    v = lock(ref.listing.variant)
+    if ref.publisher.platform == "huawei":
+        names = {ref.publisher.name}
+        if data["accept"]:
+            listing_ref = Listing.objects.select_related("live__publisher").get(
+                pk=ref.listing_id
+            )
+            if listing_ref.live_id:
+                names.add(listing_ref.live.publisher.name)
+        for name in sorted(names):
+            PublisherLock.acquire(name)
+    p = Publisher.objects.select_for_update().get(pk=ref.publisher_id)
+    listing = Listing.objects.select_for_update().get(pk=ref.listing_id)
+    sub = Submission.objects.select_for_update().get(pk=ref.pk)
     if sub.publisher.user_id == request.user.pk:
         raise PermissionDenied("请由另一位审核员核验")
     target = "live" if data["accept"] else "rejected"
@@ -200,9 +229,7 @@ def decide(request, id):
     if sub.state != "reviewing":
         raise Conflict("审核已结束")
     if data["accept"]:
-        p = Publisher.objects.select_for_update().get(pk=sub.publisher_id)
         check_ready(v, sub.snapshot, p)
-        listing = Listing.objects.select_for_update().get(pk=sub.listing_id)
         if listing.generation != sub.generation:
             raise Conflict("线上版本已更换或撤回")
         sub.start = now()
@@ -232,17 +259,31 @@ class Withdraw(s.Serializer):
 @transaction.atomic
 def withdraw(request, id):
     data = validate(Withdraw, request)
-    lock(get_object_or_404(Listing, public_id=id).variant)
-    listing = Listing.objects.select_for_update().get(public_id=id)
-    sub = get_object_or_404(Submission, listing=listing, public_id=data["submission"])
-    if sub.publisher.user != request.user and not operator(request.user):
+    listing_ref = get_object_or_404(
+        Listing.objects.select_related("variant"), public_id=id
+    )
+    sub_ref = get_object_or_404(
+        Submission.objects.select_related("publisher"),
+        listing=listing_ref,
+        public_id=data["submission"],
+    )
+    if sub_ref.publisher.user_id != request.user.pk and not operator(request.user):
+        raise PermissionDenied()
+    lock(listing_ref.variant)
+    if sub_ref.publisher.platform == "huawei":
+        PublisherLock.acquire(sub_ref.publisher.name)
+    listing = Listing.objects.select_for_update().get(pk=listing_ref.pk)
+    sub = get_object_or_404(
+        Submission.objects.select_for_update().select_related("publisher"),
+        listing=listing,
+        pk=sub_ref.pk,
+    )
+    if sub.publisher.user_id != request.user.pk and not operator(request.user):
         raise PermissionDenied()
     if sub.state == "withdrawn":
         return Response({"state": sub.state})
-    if listing.live != sub:
+    if listing.live_id != sub.pk:
         raise Conflict("线上版本已变化")
-    if sub.publisher.platform == "huawei":
-        PublisherLock.acquire(sub.publisher.name)
     sub.end = now()
     sub.state = "withdrawn"
     sub.withdrawal = data["reason"]

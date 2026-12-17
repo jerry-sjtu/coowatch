@@ -1,7 +1,7 @@
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
-from io import StringIO
+from datetime import datetime, timedelta, timezone
+from io import BytesIO, StringIO
 from threading import Barrier
 
 from django.core.management import CommandError, call_command
@@ -9,14 +9,16 @@ from django.db import connection, connections
 from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.test.utils import CaptureQueriesContext
 from django.utils.timezone import now
+from PIL import Image
 
 from apps.catalog.tests import Pilot
 from apps.releases.tests import photo
 from apps.studio.design import uid
 
 from .models import Allocation, Batch, Posting, Settlement, SettlementEvent
+from .operations import proof_bytes
 from .refunds import split
-from .views import HEADER, period_of
+from .views import HEADER, digest as batch_digest, period_of
 
 
 class PhaseFour(Pilot, TestCase):
@@ -335,6 +337,186 @@ class PhaseFour(Pilot, TestCase):
         Allocation.objects.update(amount=0)
         with self.assertRaises(CommandError):
             call_command("verify_restore", stdout=StringIO())
+
+    def test_cross_period_legacy_conflict_dismissal_unblocks_settlement(self):
+        # Direction A: legacy posting recorded in adjacent period 2024-11 with sold_at in 2024-12.
+        sale_time = datetime(2024, 12, 1, 0, 5, tzinfo=timezone.utc)
+        self.date = sale_time
+        self.sub = self.candidate()
+        self.post(
+            self.c,
+            "submissions/" + uid(self.sub) + "/verify",
+            dict(
+                accept=True,
+                reason="回执",
+                channel_start=(sale_time - timedelta(hours=1)).isoformat(),
+            ),
+        )
+        booked = self.book(1000, "sale")
+        Batch.objects.filter(public_id=booked["id"]).update(period="2024-11")
+        Posting.objects.update(source_key="0" * 64)
+
+        alloc = Allocation.objects.get(party=uid(self.b))
+        settle = f"allocations/{uid(alloc)}/settle"
+        conflict = self.post(
+            self.a,
+            "imports",
+            dict(
+                publisher="设计师",
+                period="2024-12",
+                currency="CNY",
+                simulation=False,
+                csv=HEADER + f"\nsale,HW001,CN,{sale_time.isoformat()},500",
+            ),
+        )
+        # Author cannot dismiss; independent reviewer sees can_dismiss=True.
+        self.assertFalse(conflict["lines"][0]["can_dismiss"])
+        as_reviewer = self.clients[self.c].get(
+            f"/api/v1/imports/{conflict['id']}"
+        ).json()
+        self.assertTrue(as_reviewer["lines"][0]["can_dismiss"])
+        # Settlement is frozen while conflict exists.
+        self.assertTrue(
+            self.clients[self.b].get("/api/v1/operations").json()["entries"][0][
+                "conflict"
+            ]
+        )
+        self.post(self.a, settle, dict(action="prepare", amount=320), 409)
+        decision = dict(
+            line=conflict["lines"][0]["id"],
+            accept=False,
+            dismiss=True,
+            snapshot=None,
+            reason="跨账期错报核验排除",
+            digest=conflict["digest"],
+            file_hash=conflict["file_hash"],
+        )
+        review_path = f"imports/{conflict['id']}/review"
+        self.post(self.a, review_path, decision, 403)
+        dismissed = self.post(self.c, review_path, decision)
+        self.assertEqual(dismissed["lines"][0]["status"], "已排除错报")
+        self.assertFalse(
+            self.clients[self.b].get("/api/v1/operations").json()["entries"][0][
+                "conflict"
+            ]
+        )
+        # Direction B: conflicting row in legacy period 2024-11 vs posting in 2024-12.
+        Batch.objects.filter(public_id=booked["id"]).update(period="2024-12")
+        legacy_conflict = self.post(
+            self.a,
+            "imports",
+            dict(
+                publisher="设计师",
+                period="2024-11",
+                currency="CNY",
+                simulation=False,
+                csv=HEADER
+                + f"\nsale,HW001,CN,{(sale_time - timedelta(days=1)).isoformat()},700",
+            ),
+        )
+        # Shift its sold_at into 2024-12 to simulate an old offset-based import.
+        legacy_batch = Batch.objects.get(public_id=legacy_conflict["id"])
+        legacy_batch.lines.update(sold_at=sale_time)
+        legacy_batch.digest = batch_digest(
+            legacy_batch, list(legacy_batch.lines.order_by("number"))
+        )
+        legacy_batch.save(update_fields=["digest"])
+        legacy_view = self.clients[self.c].get(
+            f"/api/v1/imports/{legacy_conflict['id']}"
+        ).json()
+        self.assertTrue(legacy_view["lines"][0]["can_dismiss"])
+        self.post(self.a, settle, dict(action="prepare", amount=320), 409)
+        legacy_dismissed = self.post(
+            self.c,
+            f"imports/{legacy_conflict['id']}/review",
+            dict(
+                line=legacy_view["lines"][0]["id"],
+                accept=False,
+                dismiss=True,
+                snapshot=None,
+                reason="历史错报排除",
+                digest=legacy_view["digest"],
+                file_hash=legacy_view["file_hash"],
+            ),
+        )
+        self.assertEqual(legacy_dismissed["lines"][0]["status"], "已排除错报")
+        # Settlement is unblocked and succeeds.
+        self.post(self.a, settle, dict(action="prepare", amount=320))
+        self.post(
+            self.a,
+            settle,
+            dict(action="pay", amount=320, proof=b64encode(photo()).decode()),
+        )
+        self.assertEqual(Settlement.objects.get().state, "paid")
+
+    def test_dismiss_blocked_when_reviewer_authored_existing_posting(self):
+        sale_time = datetime(2024, 12, 1, 0, 5, tzinfo=timezone.utc)
+        self.date = sale_time
+        self.sub = self.candidate()
+        self.post(
+            self.c,
+            "submissions/" + uid(self.sub) + "/verify",
+            dict(
+                accept=True,
+                reason="回执",
+                channel_start=(sale_time - timedelta(hours=1)).isoformat(),
+            ),
+        )
+        booked = self.book(1000, "sale")
+        # Emulate reviewer c being the author of the posted legacy batch.
+        Batch.objects.filter(public_id=booked["id"]).update(
+            period="2024-11", author=self.c
+        )
+        Posting.objects.update(source_key="0" * 64)
+        conflict = self.post(
+            self.a,
+            "imports",
+            dict(
+                publisher="设计师",
+                period="2024-12",
+                currency="CNY",
+                simulation=False,
+                csv=HEADER + f"\nsale,HW001,CN,{sale_time.isoformat()},500",
+            ),
+        )
+        as_c = self.clients[self.c].get(f"/api/v1/imports/{conflict['id']}").json()
+        self.assertFalse(as_c["lines"][0]["can_dismiss"])
+        self.post(
+            self.c,
+            f"imports/{conflict['id']}/review",
+            dict(
+                line=conflict["lines"][0]["id"],
+                accept=False,
+                dismiss=True,
+                snapshot=None,
+                reason="自行核验",
+                digest=conflict["digest"],
+                file_hash=conflict["file_hash"],
+            ),
+            409,
+        )
+
+    def test_proof_bytes_exif_transpose(self):
+        for fmt in ("JPEG", "PNG"):
+            image = Image.new("RGB", (40, 20), (0, 0, 255))
+            for x in range(20):
+                for y in range(20):
+                    image.putpixel((x, y), (255, 0, 0))
+            exif = image.getexif()
+            exif[274] = 6  # Rotate 90 CW: left(red) becomes top, right(blue) becomes bottom.
+            buf = BytesIO()
+            image.save(buf, fmt, exif=exif)
+            result_bytes = proof_bytes(b64encode(buf.getvalue()).decode())
+            with Image.open(BytesIO(result_bytes)) as result:
+                self.assertEqual(result.format, "JPEG")
+                self.assertEqual(result.size, (20, 40), f"Not transposed for {fmt}")
+                top = result.getpixel((10, 5))
+                bottom = result.getpixel((10, 35))
+                self.assertGreater(top[0], 200)
+                self.assertLess(top[2], 50)
+                self.assertGreater(bottom[2], 200)
+                self.assertLess(bottom[0], 50)
+                self.assertIsNone(result.getexif().get(274))
 
 
 class SettlementRace(Pilot, TransactionTestCase):

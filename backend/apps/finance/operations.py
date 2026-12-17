@@ -6,7 +6,7 @@ from django.db.models import Q, Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
-from PIL import Image
+from PIL import Image, ImageOps
 from rest_framework import serializers as s
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
@@ -195,8 +195,10 @@ def proof_bytes(data):
             if image.width * image.height > 6000000:
                 raise ValueError
             image.load()
-            output = BytesIO()
-            image.convert("RGB").save(output, "JPEG", quality=90)
+            with ImageOps.exif_transpose(image) as oriented:
+                oriented.info.clear()
+                output = BytesIO()
+                oriented.convert("RGB").save(output, "JPEG", quality=90)
             if output.tell() > 2000000:
                 raise ValueError
             return output.getvalue()
