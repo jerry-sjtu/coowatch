@@ -191,7 +191,9 @@ class SecurityAndLoggingTests(SimpleTestCase):
         logger = logging.getLogger("django.request")
         with self.assertLogs("django.request", level="ERROR") as captured:
             try:
-                raise RuntimeError("database boom")
+                raise RuntimeError(
+                    "database boom at /auth/google/callback?code=excsecret&state=excstate"
+                )
             except RuntimeError:
                 logger.error(
                     "Internal Server Error: %s",
@@ -200,6 +202,8 @@ class SecurityAndLoggingTests(SimpleTestCase):
                 )
         joined = "\n".join(captured.output)
         self.assertIn("Internal Server Error: /auth/google/callback", joined)
-        self.assertIn("RuntimeError: database boom", joined)
+        self.assertIn("RuntimeError: database boom at /auth/google/callback", joined)
         self.assertNotIn("secret", joined)
         self.assertNotIn("state=xyz", joined)
+        self.assertNotIn("excsecret", joined)
+        self.assertNotIn("excstate", joined)

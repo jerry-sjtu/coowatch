@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import traceback
 from pathlib import Path
 
 import pymysql
@@ -159,6 +160,10 @@ class StripQueryStringFilter(logging.Filter):
             record.args = {k: self._clean(v) for k, v in record.args.items()}
         elif isinstance(record.args, str):
             record.args = self._clean(record.args)
+        if record.exc_info and not record.exc_text:
+            record.exc_text = "".join(
+                traceback.format_exception(*record.exc_info)
+            ).rstrip()
         if isinstance(record.exc_text, str):
             record.exc_text = self._clean(record.exc_text)
         return True
