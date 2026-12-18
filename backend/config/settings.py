@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pymysql
 from django.core.exceptions import ImproperlyConfigured
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR.parent / ".env")
 env = os.environ.get
 DEBUG = env("DEBUG") == "1"
 SECRET_KEY = env("SECRET_KEY", "development-only" if DEBUG else "")
