@@ -27,6 +27,53 @@ def uid(obj):
 
 
 def template(platform):
+    if platform == "wearos":
+        return {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": GEOMETRY[platform]["target"],
+            "theme": "tide",
+            "aod": {
+                "enabled": True,
+                "maxOnPixelRatio": 0.10,
+                "dimColor": "#8A8A8A",
+                "pixelShift": True,
+            },
+            "layers": [
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.34],
+                    "size": 0.17,
+                    "color": "#FFFFFF",
+                    "format": "HH:mm",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+                {
+                    "id": "day",
+                    "type": "date",
+                    "anchor": [0.5, 0.53],
+                    "size": 0.07,
+                    "color": "#FFFFFF",
+                    "format": "dd",
+                    "aodVisible": True,
+                },
+                {
+                    "id": "battery_ring",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "battery_pct",
+                    "radius": 0.45,
+                    "stroke": 0.025,
+                    "startAngle": -135,
+                    "sweepAngle": 270,
+                    "color": "#4ADE80",
+                    "trackColor": "#1F2937",
+                    "aodVisible": False,
+                },
+            ],
+        }
     layers = (
         [GEOMETRY["appleClock"]]
         if platform == "apple"
@@ -126,13 +173,22 @@ def merge(base, head, proposed, choices):
                     ),
                     k,
                 )
-    return {
+    merged = {
         **head,
         "theme": choose(
             "$theme", *(c.get("theme", "tide") for c in (base, head, proposed))
         ),
         "layers": [selected[k] for k in order if selected[k]],
-    }, conflicts
+    }
+    if (
+        head.get("schemaVersion") == 2 or proposed.get("schemaVersion") == 2
+    ) and any("aod" in c for c in (base, head, proposed)):
+        aod = choose("$aod", *(c.get("aod") for c in (base, head, proposed)))
+        if aod is not None:
+            merged["aod"] = aod
+        else:
+            merged.pop("aod", None)
+    return merged, conflicts
 
 
 def transformed(layer):

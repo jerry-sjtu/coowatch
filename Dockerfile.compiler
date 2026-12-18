@@ -1,0 +1,79 @@
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    JAVA_HOME=/opt/java/openjdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_HOME=/opt/android-sdk \
+    TOOLCHAIN_DIR=/opt/toolchain \
+    TOOLCHAIN_CACHE_DIR=/var/cache/coowatch-toolchain \
+    ANDROID_JAR_PATH=/opt/android-sdk/platforms/android-34/android.jar \
+    ANDROID_BUNDLETOOL_JAR=/opt/toolchain/bundletool.jar \
+    ANDROID_VALIDATOR_PUSH_JAR=/opt/toolchain/validator-push-cli.jar \
+    COMPILER_ENABLED=1 \
+    PATH="/opt/java/openjdk/bin:/usr/local/bin:${PATH}"
+
+COPY --from=eclipse-temurin:17-jdk-jammy /opt/java/openjdk /opt/java/openjdk
+
+ARG ANDROID_CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+ARG ANDROID_BUILD_TOOLS_VERSION=34.0.0
+ARG ANDROID_PLATFORM_VERSION=android-34
+ARG BUNDLETOOL_VERSION=1.17.2
+ARG VALIDATOR_PUSH_CLI_VERSION=1.0.0-alpha09
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        libfreetype6 \
+        unzip \
+        zstd && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app/backend
+
+COPY backend/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+RUN set -eux; \
+    mkdir -p "${ANDROID_SDK_ROOT}/cmdline-tools" "${TOOLCHAIN_DIR}" "${TOOLCHAIN_CACHE_DIR}"; \
+    curl -fsSL "${ANDROID_CMDLINE_TOOLS_URL}" -o /tmp/cmdline-tools.zip; \
+    unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-extract; \
+    mv /tmp/cmdline-extract/cmdline-tools "${ANDROID_SDK_ROOT}/cmdline-tools/latest"; \
+    rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-extract; \
+    yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null || true; \
+    "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_SDK_ROOT}" \
+        "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
+        "platforms;${ANDROID_PLATFORM_VERSION}"; \
+    BT_DIR="${ANDROID_SDK_ROOT}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}"; \
+    find "${BT_DIR}" -mindepth 1 -maxdepth 1 \
+        ! -name 'aapt2' ! -name 'zipalign' ! -name 'apksigner' ! -name 'lib' ! -name 'lib64' \
+        -exec rm -rf {} +; \
+    PLAT_DIR="${ANDROID_SDK_ROOT}/platforms/${ANDROID_PLATFORM_VERSION}"; \
+    find "${PLAT_DIR}" -mindepth 1 -maxdepth 1 ! -name 'android.jar' -exec rm -rf {} +; \
+    ln -sf "${BT_DIR}/aapt2" /usr/local/bin/aapt2; \
+    ln -sf "${BT_DIR}/zipalign" /usr/local/bin/zipalign; \
+    ln -sf "${BT_DIR}/apksigner" /usr/local/bin/apksigner; \
+    rm -rf "${ANDROID_SDK_ROOT}/cmdline-tools" "${ANDROID_SDK_ROOT}/licenses" "${ANDROID_SDK_ROOT}/.temp" /root/.android; \
+    curl -fsSL "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar" \
+        -o "${TOOLCHAIN_DIR}/bundletool.jar"; \
+    curl -fsSL "https://dl.google.com/dl/android/maven2/com/google/android/wearable/watchface/validator/validator-push-cli/${VALIDATOR_PUSH_CLI_VERSION}/validator-push-cli-${VALIDATOR_PUSH_CLI_VERSION}.jar" \
+        -o "${TOOLCHAIN_DIR}/validator-push-cli.jar"; \
+    test -x /usr/local/bin/aapt2; \
+    test -x /usr/local/bin/zipalign; \
+    test -x /usr/local/bin/apksigner; \
+    test -f "${ANDROID_SDK_ROOT}/platforms/${ANDROID_PLATFORM_VERSION}/android.jar"; \
+    test -s "${TOOLCHAIN_DIR}/bundletool.jar"; \
+    test -s "${TOOLCHAIN_DIR}/validator-push-cli.jar"
+
+COPY backend/ /app/backend/
+COPY scripts/toolchain-sync.sh scripts/compiler-entrypoint.sh /app/scripts/
+
+RUN useradd --create-home studio && \
+    chmod +x /app/scripts/toolchain-sync.sh /app/scripts/compiler-entrypoint.sh && \
+    mkdir -p /app/backend/private && \
+    chown -R studio:studio /app/backend/private "${TOOLCHAIN_CACHE_DIR}" "${TOOLCHAIN_DIR}"
+
+USER studio
+
+CMD ["/app/scripts/compiler-entrypoint.sh"]

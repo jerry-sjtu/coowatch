@@ -1,0 +1,232 @@
+import re
+
+from django.conf import settings
+from django.db import transaction
+from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404
+from django.utils.timezone import now
+from rest_framework import serializers as s
+from rest_framework.decorators import api_view
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
+from apps.assets import storage
+from apps.assets.services import MAX_SIZE
+from apps.releases.models import Release
+from apps.releases.views import allowed
+from apps.studio.collaboration import owner
+from apps.studio.design import forbidden_remix, sha, uid, validate_design
+from apps.studio.models import Revision, Task, Variant
+from config.api import Conflict, membership, validate, write_once
+
+from .models import Build
+from .wearos import sanitize_package_name
+
+
+class BuildRequest(s.Serializer):
+    revision = s.UUIDField()
+    target_format = s.ChoiceField(choices=[c[0] for c in Build.FORMAT_CHOICES])
+    signing_mode = s.ChoiceField(
+        choices=[c[0] for c in Build.SIGNING_CHOICES], default="debug"
+    )
+    target_devices = s.ListField(
+        child=s.CharField(max_length=48), required=False, max_length=20
+    )
+    version_name = s.CharField(max_length=40, required=False, allow_blank=False)
+    version_code = s.IntegerField(min_value=1, max_value=2147483647, required=False)
+    register_release = s.BooleanField(required=False)
+
+
+def build_info(build):
+    return {
+        "id": uid(build),
+        "revision": uid(build.revision),
+        "platform": build.variant.platform,
+        "state": build.task.state,
+        "target_format": build.target_format,
+        "signing_mode": build.signing_mode,
+        "target_devices": build.target_devices,
+        "package_name": build.package_name,
+        "version_name": build.version_name,
+        "version_code": build.version_code,
+        "register_release": build.register_release,
+        "validation_token": build.validation_token,
+        "diagnostics": build.diagnostics,
+        "compiler_version": build.compiler_version,
+        "artifact": uid(build.artifact),
+        "release": uid(build.release),
+        "created": build.created,
+        "finished_at": build.finished_at,
+    }
+
+
+@api_view(["GET", "POST"])
+def project_builds(request, id):
+    if request.method == "GET":
+        member = membership(request, id)
+        qs = Build.objects.filter(project=member.project).select_related(
+            "task", "variant", "revision", "artifact", "release"
+        )
+        platform = request.query_params.get("platform")
+        if platform:
+            qs = qs.filter(variant__platform=platform)
+        builds = list(qs.order_by("-pk")[:20])
+        return Response({"builds": [build_info(b) for b in builds]})
+
+    return _create_build(request, id)
+
+
+@transaction.atomic
+def _create_build(request, id):
+    member = membership(request, id, True)
+    data = validate(BuildRequest, request)
+    revision = get_object_or_404(
+        Revision.objects.select_related("variant__project"),
+        public_id=data["revision"],
+        variant__project=member.project,
+    )
+    variant = Variant.objects.select_for_update().get(pk=revision.variant_id)
+    allowed(variant.platform)
+
+    target_format = data["target_format"]
+    signing_mode = data["signing_mode"]
+    if target_format.startswith("garmin") and "garmin" not in settings.PILOT_ENABLED:
+        raise s.ValidationError("Garmin target format is not enabled")
+    if variant.platform == "wearos" and not target_format.startswith("wearos_"):
+        raise s.ValidationError("Wear OS builds require a Wear OS target format")
+    if variant.platform == "garmin" and not target_format.startswith("garmin_"):
+        raise s.ValidationError("Garmin builds require a Garmin target format")
+    if variant.platform not in ("wearos", "garmin"):
+        raise s.ValidationError("Cloud compilation only supports Wear OS or Garmin")
+    if target_format == "wearos_wff_aab" and signing_mode != "platform_store":
+        raise s.ValidationError("wearos_wff_aab requires platform_store signing_mode")
+    if signing_mode in ("platform_store", "platform_push"):
+        owner(member)
+
+    register_release = data.get("register_release")
+    if register_release is None:
+        register_release = signing_mode in ("platform_store", "platform_push")
+    if register_release:
+        owner(member)
+        if not revision.main:
+            raise s.ValidationError("Release registration requires a mainline revision")
+
+    version_name = data.get("version_name") or f"1.0.{revision.seq}"
+    version_code = data.get("version_code") or max(1, revision.seq)
+    target_devices = data.get("target_devices") or ["wearos-round-450"]
+    package_name = sanitize_package_name(member.project)
+
+    def create():
+        if member.project.frozen:
+            raise Conflict("Project is frozen due to an open dispute")
+        validate_design(variant, revision.cff)
+        if forbidden_remix(revision):
+            raise s.ValidationError("Contains unpermitted remixed asset")
+        current_time = now()
+        for ref in revision.reference_set.select_related("asset__license"):
+            asset = ref.asset
+            if asset.state != "ready":
+                raise s.ValidationError(f"Asset for layer '{ref.layer}' is not ready")
+            if not hasattr(asset, "license"):
+                raise s.ValidationError(
+                    f"Asset for layer '{ref.layer}' has no registered license"
+                )
+            if asset.license.expires and asset.license.expires <= current_time:
+                raise s.ValidationError(
+                    f"Asset license for layer '{ref.layer}' has expired"
+                )
+            if signing_mode == "platform_store" and not asset.license.commercial:
+                raise s.ValidationError(
+                    f"Asset for layer '{ref.layer}' is not licensed for commercial store builds"
+                )
+        if register_release and (
+            Release.objects.filter(
+                project=member.project, platform=variant.platform, version=version_name
+            ).exists()
+            or Build.objects.filter(
+                project=member.project,
+                variant=variant,
+                register_release=True,
+                version_name=version_name,
+                task__state__in=("queued", "running"),
+            ).exists()
+        ):
+            raise Conflict("A release or active build with this version already exists")
+
+        task = Task.objects.create(
+            project=member.project,
+            author=request.user,
+            kind="compile",
+            payload={
+                "revision": uid(revision),
+                "target_format": target_format,
+                "signing_mode": signing_mode,
+                "version_name": version_name,
+                "version_code": version_code,
+            },
+        )
+        return Build.objects.create(
+            project=member.project,
+            author=request.user,
+            variant=variant,
+            revision=revision,
+            task=task,
+            target_format=target_format,
+            signing_mode=signing_mode,
+            target_devices=target_devices,
+            package_name=package_name,
+            version_name=version_name,
+            version_code=version_code,
+            register_release=register_release,
+            compiler_version=settings.COMPILER_VERSION,
+        )
+
+    build = write_once(request, Build, create)
+    return Response(build_info(build), 202)
+
+
+@api_view(["GET"])
+def detail(request, id):
+    build = get_object_or_404(
+        Build.objects.select_related(
+            "project", "task", "variant", "revision", "artifact", "release"
+        ),
+        public_id=id,
+    )
+    membership(request, build.project.public_id)
+    return Response(build_info(build))
+
+
+@api_view(["GET"])
+def download(request, id):
+    build = get_object_or_404(
+        Build.objects.select_related("project", "variant", "artifact"),
+        public_id=id,
+    )
+    member = membership(request, build.project.public_id)
+    allowed(build.variant.platform)
+    if build.project.frozen:
+        raise Http404
+    if build.signing_mode != "debug" and member.role != "owner":
+        raise PermissionDenied("Only the project owner can download platform-signed builds")
+    if not build.artifact_id or build.artifact.state != "ready":
+        raise Http404
+    data = storage.read(build.artifact.object_key, MAX_SIZE)
+    if sha(data) != build.artifact.digest:
+        raise Conflict("File verification failed")
+    ext, mime = (
+        ("aab", "application/octet-stream")
+        if build.target_format == "wearos_wff_aab"
+        else ("apk", "application/vnd.android.package-archive")
+    )
+    slug = (
+        re.sub(r"[^a-zA-Z0-9._-]+", "-", build.project.slug or "watchface").strip("-")
+        or "watchface"
+    )
+    ver = (
+        re.sub(r"[^a-zA-Z0-9._-]+", "-", build.version_name or "1.0.0").strip("-")
+        or "1.0.0"
+    )
+    response = HttpResponse(data, content_type=mime)
+    response["Content-Disposition"] = f'attachment; filename="{slug}-v{ver}.{ext}"'
+    return response

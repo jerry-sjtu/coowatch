@@ -109,6 +109,31 @@ class ArchiveVerificationTests(SimpleTestCase):
             with self.assertRaisesMessage(ValueError, "archive_limits"):
                 verify("huawei", raw)
 
+    def test_accepts_and_rejects_wearos_and_garmin_packages(self):
+        wearos_apk = make_zip(
+            {
+                "AndroidManifest.xml": "<manifest/>",
+                "res/raw/watchface.xml": "<WatchFace/>",
+            }
+        )
+        wearos_aab = make_zip(
+            {
+                "base/manifest/AndroidManifest.xml": "<manifest/>",
+                "base/res/raw/watchface.xml": "<WatchFace/>",
+            }
+        )
+        garmin_iq = make_zip({"manifest.xml": "<iq:manifest/>"})
+        self.assertEqual(verify("wearos", wearos_apk), wearos_apk)
+        self.assertEqual(verify("wearos", wearos_aab), wearos_aab)
+        self.assertEqual(verify("garmin", garmin_iq), garmin_iq)
+
+        with self.assertRaisesMessage(ValueError, "invalid_package"):
+            verify("wearos", make_zip({"AndroidManifest.xml": "<manifest/>"}))
+        with self.assertRaisesMessage(ValueError, "invalid_package"):
+            verify("wearos", make_zip({"face.json": "{}"}))
+        with self.assertRaisesMessage(ValueError, "invalid_package"):
+            verify("garmin", make_zip({"res/raw/watchface.xml": "<WatchFace/>"}))
+
 
 class WorkerCommandTests(SimpleTestCase):
     def test_worker_once_single_and_all_queues(self):
@@ -137,6 +162,42 @@ class WorkerCommandTests(SimpleTestCase):
             calls.clear()
             call_command("worker", "--once")
             self.assertEqual(set(calls), {"uploads", "generation", "checks"})
+
+    def test_worker_compile_queue_respects_compiler_enabled(self):
+        calls = []
+
+        def make_take(name):
+            def take():
+                calls.append(name)
+                return False
+
+            return take
+
+        fake_queues = {
+            "uploads": make_take("uploads"),
+            "generation": make_take("generation"),
+            "checks": make_take("checks"),
+            "compile": make_take("compile"),
+        }
+        with (
+            patch.dict(worker_cmd.QUEUES, fake_queues, clear=True),
+            patch.object(worker_cmd, "close_old_connections"),
+            patch.object(worker_cmd.connections, "close_all"),
+        ):
+            with override_settings(COMPILER_ENABLED=False):
+                call_command("worker", "--once")
+                self.assertEqual(set(calls), {"uploads", "generation", "checks"})
+
+                calls.clear()
+                call_command("worker", "--once", "--queue=compile")
+                self.assertEqual(calls, ["compile"])
+
+            with override_settings(COMPILER_ENABLED=True):
+                calls.clear()
+                call_command("worker", "--once")
+                self.assertEqual(
+                    set(calls), {"uploads", "generation", "checks", "compile"}
+                )
 
     def test_worker_signal_handlers_set_stop_and_restore(self):
         for sig in (signal.SIGTERM, signal.SIGINT):

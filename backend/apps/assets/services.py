@@ -57,9 +57,21 @@ def verify(kind, data):
             ):
                 raise ValueError("archive_limits")
             names = {f.filename.lower() for f in files if not f.is_dir()}
-            marker = {"huawei": "description.xml", "apple": "face.json"}[kind]
-            if marker not in names:
-                raise ValueError("invalid_package")
+            if kind == "wearos":
+                apk_ok = {"androidmanifest.xml", "res/raw/watchface.xml"} <= names
+                aab_ok = {
+                    "base/manifest/androidmanifest.xml",
+                    "base/res/raw/watchface.xml",
+                } <= names
+                if not (apk_ok or aab_ok):
+                    raise ValueError("invalid_package")
+            elif kind == "garmin":
+                if "manifest.xml" not in names:
+                    raise ValueError("invalid_package")
+            else:
+                marker = {"huawei": "description.xml", "apple": "face.json"}[kind]
+                if marker not in names:
+                    raise ValueError("invalid_package")
             total = 0
             for info in files:
                 if info.is_dir():

@@ -254,6 +254,25 @@ main.workspace {
 .work .compare.trio {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chips button {
+  padding: 5px 9px;
+  font-size: 12px;
+}
+.build-card {
+  border-top: 1px solid #e1e6ef;
+  padding-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+.build-card code {
+  word-break: break-all;
+  font-size: 11px;
+}
 @media (min-width: 961px) {
   .work .stage {
     align-self: start;

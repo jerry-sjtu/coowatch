@@ -1,5 +1,6 @@
 import hashlib
 import io
+import zipfile
 from datetime import timedelta
 
 from django.conf import settings
@@ -22,7 +23,7 @@ from .services import MAX_SIZE
 
 class Upload(s.Serializer):
     project = s.UUIDField()
-    kind = s.ChoiceField(choices=("apple", "huawei", "photo", "artwork"))
+    kind = s.ChoiceField(choices=("apple", "huawei", "wearos", "photo", "artwork"))
     size = s.IntegerField(min_value=1, max_value=MAX_SIZE)
 
 
@@ -120,13 +121,13 @@ def download(request, id, proxy=False):
         Asset, project__member__user=request.user, public_id=id, state="ready"
     )
     platform_check(asset.kind)
-    if asset.kind in ("apple", "huawei") and asset.project.frozen:
+    if asset.kind in ("apple", "huawei", "wearos") and asset.project.frozen:
         raise Http404
     if proxy:
         if asset.kind != "artwork":
             raise Http404
     elif (
-        asset.kind in ("apple", "huawei", "artwork")
+        asset.kind in ("apple", "huawei", "wearos", "artwork")
         and not asset.project.member_set.filter(
             user=request.user, role="owner"
         ).exists()
@@ -146,13 +147,33 @@ def download(request, id, proxy=False):
             result = io.BytesIO()
             image.save(result, "PNG")
             return HttpResponse(result.getvalue(), content_type="image/png")
-    mime, ext = {
-        "apple": ("application/vnd.apple.watchface", "watchface"),
-        "huawei": ("application/octet-stream", "hwt"),
-        "photo": ("image/jpeg", "jpg"),
-        "artwork": ("image/png", "png"),
-        "preview": ("image/png", "png"),
-    }[asset.kind]
+    if asset.kind == "wearos":
+        from apps.compiler.models import Build
+
+        is_aab = Build.objects.filter(
+            artifact=asset, target_format="wearos_wff_aab"
+        ).exists()
+        if not is_aab:
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                    is_aab = "base/manifest/androidmanifest.xml" in {
+                        n.lower() for n in zf.namelist()
+                    }
+            except zipfile.BadZipFile:
+                is_aab = False
+        mime, ext = (
+            ("application/octet-stream", "aab")
+            if is_aab
+            else ("application/vnd.android.package-archive", "apk")
+        )
+    else:
+        mime, ext = {
+            "apple": ("application/vnd.apple.watchface", "watchface"),
+            "huawei": ("application/octet-stream", "hwt"),
+            "photo": ("image/jpeg", "jpg"),
+            "artwork": ("image/png", "png"),
+            "preview": ("image/png", "png"),
+        }[asset.kind]
     response = HttpResponse(data, content_type=mime)
     if asset.kind not in ("photo", "artwork", "preview"):
         response["Content-Disposition"] = (

@@ -53,8 +53,12 @@ const session = ref<Session>();
 const project = ref<Project>();
 const workspace = ref<Workspace>();
 const platform = ref<Platform>("huawei");
-const platforms: Platform[] = ["huawei", "apple"];
-const names = { huawei: "Huawei Watch", apple: "Apple Watch" };
+const platforms: Platform[] = ["huawei", "apple", "wearos"];
+const names: Record<Platform, string> = {
+  huawei: "Huawei Watch",
+  apple: "Apple Watch",
+  wearos: "Wear OS",
+};
 const accounts: Record<string, string> = {
   google: "Google",
   apple: "Apple ID",
@@ -333,6 +337,29 @@ onUnmounted(() => {
               ? "Use an invited account."
               : "Sign-in providers are not configured; contact an administrator."
           }}</small>
+          <div v-if="session.demo" class="demo-login">
+            <small>Local Demo Sign-In</small>
+            <div class="demo-actions">
+              <form
+                v-for="[role, label] in [
+                  ['owner', 'Demo Owner'],
+                  ['collaborator', 'Demo Collaborator'],
+                  ['reviewer', 'Demo Reviewer'],
+                ]"
+                :key="role"
+                action="/auth/demo"
+                method="post"
+              >
+                <input
+                  type="hidden"
+                  name="csrfmiddlewaretoken"
+                  :value="session.csrf"
+                />
+                <input type="hidden" name="role" :value="role" />
+                <button>{{ label }}</button>
+              </form>
+            </div>
+          </div>
         </div>
       </section>
       <Desk v-else-if="session?.user && desk" />
@@ -440,7 +467,7 @@ onUnmounted(() => {
           />
           <section class="studio" v-if="workspace && (!editing || !enabled)">
             <div class="art">
-              <Dial :round="platform === 'huawei'" />
+              <Dial :round="platform === 'huawei' || platform === 'wearos'" />
               <div class="caption">Design Preview · Not Tested</div>
             </div>
             <div>
@@ -464,7 +491,9 @@ onUnmounted(() => {
                   {{
                     platform === "apple"
                       ? "Upload a .watchface file, then verify the installation flow in iPhone Safari."
-                      : "Upload a .hwt file, then log real-device display results and channel trial submissions."
+                      : platform === "wearos"
+                        ? "Run a Wear OS Cloud Build in the editor or upload an .apk / .aab package, then log real-device display results."
+                        : "Upload a .hwt file, then log real-device display results and channel trial submissions."
                   }}
                 </p>
               </div>
@@ -489,7 +518,11 @@ onUnmounted(() => {
                     v-if="project.role === 'owner'"
                     :href="file(r.artifact, r.platform === 'apple')"
                     >{{
-                      r.platform === "apple" ? "Open .watchface" : "Download .hwt"
+                      r.platform === "apple"
+                        ? "Open .watchface"
+                        : r.platform === "wearos"
+                          ? "Download .apk / .aab"
+                          : "Download .hwt"
                     }}</a
                   >
                   <button @click="form = { mode: 'test', release: r }">

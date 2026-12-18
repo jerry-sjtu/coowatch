@@ -560,3 +560,522 @@ class Race(StudioSetup, TransactionTestCase):
                 sorted(pool.map(run, zip([self.a, self.b], props))), [200, 409]
             )
         self.assertEqual(Revision.objects.filter(main=True).count(), 2)
+
+
+class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(
+            override_settings(PILOT_ENABLED={"huawei", "apple", "wearos"})
+        )
+
+    def _wearos_v2_cff(self, artwork_id):
+        return {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "wearos-round-450",
+            "theme": "tide",
+            "aod": {
+                "enabled": True,
+                "maxOnPixelRatio": 0.10,
+                "dimColor": "#8A8A8A",
+                "pixelShift": True,
+            },
+            "layers": [
+                {
+                    "id": "bg",
+                    "type": "image",
+                    "asset": artwork_id,
+                    "anchor": [0.5, 0.5],
+                    "fit": "contain",
+                    "crop": [0, 0, 1, 1],
+                    "size": 0.9,
+                    "aodVisible": False,
+                },
+                {
+                    "id": "ring",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "battery_pct",
+                    "radius": 0.45,
+                    "stroke": 0.025,
+                    "startAngle": -135,
+                    "sweepAngle": 270,
+                    "color": "#4ADE80",
+                    "trackColor": "#1F2937",
+                    "goal": 100,
+                    "fallback": "steps",
+                    "aodVisible": False,
+                },
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.30],
+                    "size": 0.14,
+                    "color": "#FFFFFF",
+                    "font": "round",
+                    "format": "HH:mm:ss",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                    "aodColor": "#CCCCCC",
+                },
+                {
+                    "id": "day",
+                    "type": "date",
+                    "anchor": [0.5, 0.48],
+                    "size": 0.06,
+                    "color": "#FFFFFF",
+                    "font": "square",
+                    "format": "EEE dd",
+                    "aodVisible": True,
+                    "aodStyle": "dim",
+                },
+                {
+                    "id": "hr",
+                    "type": "metric",
+                    "anchor": [0.5, 0.65],
+                    "binding": "heart_rate",
+                    "size": 0.06,
+                    "color": "#FF6B6B",
+                    "font": "round",
+                    "template": "{value} BPM",
+                    "fallback": "steps",
+                    "aodVisible": True,
+                    "aodStyle": "keep",
+                },
+                {
+                    "id": "minute_hand",
+                    "type": "hand",
+                    "anchor": [0.5, 0.5],
+                    "unit": "minute",
+                    "length": 0.35,
+                    "width": 0.02,
+                    "color": "#FFFFFF",
+                    "pivotRadius": 0.02,
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+            ],
+        }
+
+    def test_v2_schema_validation_and_phase7_rejection(self):
+        from rest_framework.exceptions import ValidationError
+
+        from .design import SCHEMA, merge, template, validate_design
+        from .models import Variant
+
+        # v1 templates remain valid.
+        for plat in ("huawei", "apple"):
+            self.assertTrue(SCHEMA.is_valid(template(plat)))
+
+        # Wear OS default v2 template is valid and passes studio API.
+        wearos_studio = self.studio(self.a, "wearos")
+        draft = wearos_studio["draft"]
+        self.assertEqual(draft["cff"]["schemaVersion"], 2)
+        self.assertEqual(draft["cff"]["target"], "wearos-round-450")
+        self.assertTrue(SCHEMA.is_valid(draft["cff"]))
+
+        aid = self.upload("artwork", photo())
+        cff = self._wearos_v2_cff(aid)
+        self.assertTrue(SCHEMA.is_valid(cff))
+        variant = Variant.objects.get(project=self.project, platform="wearos")
+        refs = validate_design(variant, cff)
+        self.assertEqual(list(refs.keys()), ["bg"])
+
+        # Reject Phase 7+ layer types and mixed invalid fields.
+        invalid_layers = [
+            {"id": "comp", "type": "complication", "anchor": [0.5, 0.5]},
+            {"id": "anim", "type": "animation", "anchor": [0.5, 0.5]},
+            {"id": "scr", "type": "script", "anchor": [0.5, 0.5]},
+            {
+                "id": "bad_hand",
+                "type": "hand",
+                "anchor": [0.5, 0.5],
+                "unit": "hour",
+                "length": 0.3,
+                "width": 0.02,
+                "color": "#FFFFFF",
+                "size": 0.1,
+            },
+            {
+                "id": "bad_arc",
+                "type": "arc",
+                "anchor": [0.5, 0.5],
+                "binding": "battery_pct",
+                "radius": 0.3,
+                "stroke": 0.02,
+                "startAngle": 0,
+                "sweepAngle": 180,
+                "color": "#FFFFFF",
+                "font": "round",
+            },
+            {
+                "id": "bad_img",
+                "type": "image",
+                "asset": aid,
+                "anchor": [0.5, 0.5],
+                "fit": "cover",
+                "crop": [0, 0, 1, 1],
+                "color": "#FFFFFF",
+            },
+        ]
+        for bad in invalid_layers:
+            candidate = {**cff, "layers": [bad]}
+            self.assertFalse(SCHEMA.is_valid(candidate), bad)
+            with self.assertRaises(ValidationError):
+                validate_design(variant, candidate)
+
+        # Missing aod in v2 is rejected.
+        no_aod = {k: v for k, v in cff.items() if k != "aod"}
+        self.assertFalse(SCHEMA.is_valid(no_aod))
+
+        # 3-way merge supports $aod on v2.
+        base = template("wearos")
+        head = json.loads(json.dumps(base))
+        proposed = json.loads(json.dumps(base))
+        head["aod"]["dimColor"] = "#777777"
+        proposed["aod"]["dimColor"] = "#999999"
+        merged, conflicts = merge(base, head, proposed, {})
+        self.assertEqual(conflicts, ["$aod"])
+        resolved, conflicts = merge(base, head, proposed, {"$aod": "proposal"})
+        self.assertEqual(conflicts, [])
+        self.assertEqual(resolved["aod"]["dimColor"], "#999999")
+
+    def test_v2_render_aod_and_inspect_rules(self):
+        from PIL import Image
+
+        from .render import aod_on_pixel_ratio, render
+
+        # theme_image supports wearos and rejects non-platform keys.
+        self.assertEqual(
+            self.clients[self.a].get("/api/v1/themes/wearos/tide").status_code, 200
+        )
+        self.assertEqual(
+            self.clients[self.a].get("/api/v1/themes/strokes/tide").status_code, 404
+        )
+
+        # Upload non-square artwork to test fit="contain".
+        rect_buf = io.BytesIO()
+        Image.new("RGB", (200, 100), "#115599").save(rect_buf, "PNG")
+        aid = self.upload("artwork", rect_buf.getvalue())
+
+        draft = self.studio(self.a, "wearos")["draft"]
+        draft["cff"] = self._wearos_v2_cff(aid)
+        rev_id = self.submit(self.a, self.save(self.a, draft))["id"]
+        rev = Revision.objects.get(public_id=rev_id)
+
+        active_img, blocks, _ = render(rev, clock="08:08:30", date="28", inspect=True)
+        self.assertEqual(active_img.size, (450, 450))
+        self.assertEqual(blocks, [])
+
+        aod_img, aod_blocks, _ = render(rev, clock="08:08:30", date="28", inspect=True, aod=True)
+        self.assertEqual(aod_blocks, [])
+        ratio = aod_on_pixel_ratio(aod_img, 450, 450)
+        self.assertGreater(ratio, 0.0)
+        self.assertLess(ratio, 0.15)
+        self.assertEqual(aod_on_pixel_ratio(Image.new("RGB", (450, 450), "#000000"), 450, 450), 0.0)
+
+        # Analog-only face with multiple hands, metrics, and arcs passes without Missing time or Duplicate field.
+        analog_cff = {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "wearos-round-450",
+            "theme": "dusk",
+            "aod": {"enabled": True, "maxOnPixelRatio": 0.10},
+            "layers": [
+                {
+                    "id": "ring_bat",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "battery_pct",
+                    "radius": 0.45,
+                    "stroke": 0.02,
+                    "startAngle": -135,
+                    "sweepAngle": 120,
+                    "color": "#4ADE80",
+                },
+                {
+                    "id": "ring_steps",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "steps",
+                    "radius": 0.40,
+                    "stroke": 0.02,
+                    "startAngle": 15,
+                    "sweepAngle": 120,
+                    "color": "#60A5FA",
+                },
+                {
+                    "id": "m1",
+                    "type": "metric",
+                    "anchor": [0.3, 0.5],
+                    "binding": "steps",
+                    "size": 0.06,
+                    "color": "#FFFFFF",
+                },
+                {
+                    "id": "m2",
+                    "type": "metric",
+                    "anchor": [0.7, 0.5],
+                    "binding": "heart_rate",
+                    "size": 0.06,
+                    "color": "#FFFFFF",
+                },
+                {
+                    "id": "h_hand",
+                    "type": "hand",
+                    "anchor": [0.5, 0.5],
+                    "unit": "hour",
+                    "length": 0.25,
+                    "width": 0.025,
+                    "color": "#FFFFFF",
+                },
+                {
+                    "id": "m_hand",
+                    "type": "hand",
+                    "anchor": [0.5, 0.5],
+                    "unit": "minute",
+                    "length": 0.38,
+                    "width": 0.015,
+                    "color": "#FFFFFF",
+                },
+            ],
+        }
+        draft = self.studio(self.a, "wearos")["draft"]
+        draft["cff"] = analog_cff
+        rev2_id = self.submit(self.a, self.save(self.a, draft))["id"]
+        _, analog_blocks, _ = render(Revision.objects.get(public_id=rev2_id), inspect=True)
+        self.assertEqual(analog_blocks, [])
+
+        # Hand/arc exceeding safe radius triggers Out of safe area; missing time+hand triggers Missing time layer.
+        oob_cff = {
+            **analog_cff,
+            "layers": [
+                {
+                    "id": "oob_hand",
+                    "type": "hand",
+                    "anchor": [0.5, 0.5],
+                    "unit": "second",
+                    "length": 0.5,
+                    "width": 0.01,
+                    "color": "#FFFFFF",
+                },
+                {
+                    "id": "oob_arc",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "battery_pct",
+                    "radius": 0.49,
+                    "stroke": 0.03,
+                    "startAngle": 0,
+                    "sweepAngle": 180,
+                    "color": "#FFFFFF",
+                },
+            ],
+        }
+        draft = self.studio(self.a, "wearos")["draft"]
+        draft["cff"] = oob_cff
+        rev3_id = self.submit(self.a, self.save(self.a, draft))["id"]
+        _, oob_blocks, _ = render(Revision.objects.get(public_id=rev3_id), inspect=True)
+        self.assertIn("oob_hand Out of safe area", oob_blocks)
+        self.assertIn("oob_arc Out of safe area", oob_blocks)
+
+        no_time_cff = {
+            **analog_cff,
+            "layers": [analog_cff["layers"][2]],
+        }
+        draft = self.studio(self.a, "wearos")["draft"]
+        draft["cff"] = no_time_cff
+        rev4_id = self.submit(self.a, self.save(self.a, draft))["id"]
+        _, missing_blocks, _ = render(Revision.objects.get(public_id=rev4_id), inspect=True)
+        self.assertIn("Missing time layer", missing_blocks)
+
+    def test_studio_excludes_compile_jobs_and_wearos_preflight(self):
+        from apps.releases.models import Release
+
+        draft = self.studio(self.a, "wearos")["draft"]
+        rev_id = self.submit(self.a, draft)["id"]
+        rev = Revision.objects.get(public_id=rev_id)
+
+        Task.objects.create(
+            project=self.project,
+            author=self.a,
+            kind="compile",
+            payload={"revision": rev_id},
+        )
+        studio_data = self.studio(self.a, "wearos")
+        self.assertEqual(studio_data["jobs"], [])
+
+        # Wear OS preflight allows paid releases and does not enforce Huawei publisher/region match.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("AndroidManifest.xml", "<manifest/>")
+            zf.writestr("res/raw/watchface.xml", "<WatchFace/>")
+        wearos_asset = Asset.objects.create(
+            project=self.project,
+            author=self.a,
+            kind="wearos",
+            state="ready",
+            size=len(buf.getvalue()),
+        )
+        rel = Release.objects.create(
+            project=self.project,
+            author=self.a,
+            platform="wearos",
+            revision=rev,
+            artifact=wearos_asset,
+            name="Tides Wear",
+            version="1.0.1",
+            publisher="Coowatch",
+            region="GLOBAL",
+        )
+        resp = self.post(
+            self.a,
+            f"releases/{rel.public_id}/preflight",
+            {
+                "revision": rev_id,
+                "price_minor": 199,
+                "currency": "USD",
+                "region": "US",
+                "publisher": "Coowatch Store",
+            },
+        )
+        self.assertIn("id", resp)
+
+    def test_compile_job_routing_and_never_review(self):
+        import sys
+        import types
+
+        task = Task.objects.create(
+            project=self.project,
+            author=self.a,
+            kind="compile",
+            payload={"test": True},
+        )
+        fake_services = types.ModuleType("apps.compiler.services")
+        fake_models = types.ModuleType("apps.compiler.models")
+
+        build_updates = []
+
+        class _FakeQuerySet:
+            def update(self, **kwargs):
+                build_updates.append(kwargs)
+                return 1
+
+        class _FakeManager:
+            def filter(self, **kwargs):
+                return _FakeQuerySet()
+
+        class _FakeBuild:
+            objects = _FakeManager()
+
+        fake_models.Build = _FakeBuild
+        fake_services.execute_build_task = lambda job: ("done", {"ok": True})
+        fake_pkg = types.ModuleType("apps.compiler")
+
+        with patch.dict(
+            sys.modules,
+            {
+                "apps.compiler": fake_pkg,
+                "apps.compiler.services": fake_services,
+                "apps.compiler.models": fake_models,
+            },
+        ):
+            self.assertTrue(jobs.work(("compile",)))
+            task.refresh_from_db()
+            self.assertEqual(task.state, "done")
+            self.assertEqual(task.result, {"ok": True})
+
+            # On exception, compile tasks transition to failed, never review (even with IMAGE_GATEWAY set).
+            task2 = Task.objects.create(
+                project=self.project,
+                author=self.a,
+                kind="compile",
+                payload={},
+            )
+
+            def _boom(_job):
+                raise RuntimeError("secret_boom")
+
+            fake_services.execute_build_task = _boom
+            with override_settings(IMAGE_GATEWAY="https://example.invalid"):
+                self.assertTrue(jobs.work(("compile",)))
+            task2.refresh_from_db()
+            self.assertEqual(task2.state, "failed")
+            self.assertEqual(task2.result, {"error": "RuntimeError"})
+            self.assertEqual(build_updates[-1]["diagnostics"], {"error": "RuntimeError"})
+
+            # On lease expiry after 3 attempts in claim(), compile tasks transition to failed, never review.
+            task3 = Task.objects.create(
+                project=self.project,
+                author=self.a,
+                kind="compile",
+                payload={},
+            )
+            for expected_attempt in (1, 2, 3):
+                claimed = jobs.claim(("compile",))
+                self.assertEqual(claimed.pk, task3.pk)
+                self.assertEqual(claimed.attempts, expected_attempt)
+                Task.objects.filter(pk=task3.pk).update(due=now() - timedelta(seconds=1))
+            self.assertIsNone(jobs.claim(("compile",)))
+            task3.refresh_from_db()
+            self.assertEqual(task3.state, "failed")
+            self.assertEqual(
+                build_updates[-1]["diagnostics"], {"error": "compile_lease_expired"}
+            )
+
+    def test_stale_compile_worker_does_not_update_build_after_lease_loss(self):
+        import importlib
+
+        task = Task.objects.create(
+            project=self.project,
+            author=self.a,
+            kind="compile",
+            payload={},
+        )
+
+        # If apps.compiler is available, also assert against a real Build row.
+        build = None
+        try:
+            compiler_models = importlib.import_module("apps.compiler.models")
+            from .models import Variant
+
+            variant = Variant.objects.create(project=self.project, platform="wearos")
+            rev = Revision.objects.create(
+                variant=variant,
+                author=self.a,
+                seq=1,
+                cff={"schemaVersion": 2},
+                digest="0" * 64,
+                note="v1",
+                main=True,
+            )
+            build = compiler_models.Build.objects.create(
+                project=self.project,
+                author=self.a,
+                variant=variant,
+                revision=rev,
+                task=task,
+                target_format="wearos_wff_apk",
+            )
+        except Exception:
+            pass
+
+        def _lose_lease_and_fail(job):
+            # Simulate lease expiration and re-claim by another worker.
+            Task.objects.filter(pk=job.pk).update(due=now() - timedelta(seconds=1))
+            reclaimed = jobs.claim(("compile",))
+            self.assertIsNotNone(reclaimed)
+            self.assertNotEqual(reclaimed.lease, job.lease)
+            raise RuntimeError("stale_worker_boom")
+
+        with patch("apps.compiler.services.execute_build_task", side_effect=_lose_lease_and_fail):
+            self.assertTrue(jobs.work(("compile",)))
+
+        task.refresh_from_db()
+        self.assertEqual(task.state, "running")
+        self.assertEqual(task.attempts, 2)
+        if build is not None:
+            build.refresh_from_db()
+            self.assertIsNone(build.finished_at)
+            self.assertEqual(build.diagnostics, {})

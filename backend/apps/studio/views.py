@@ -204,7 +204,7 @@ def studio(request, id, platform):
             "jobs": [
                 info(t)
                 for t in Task.objects.filter(project=project, author=request.user)
-                .exclude(kind="check")
+                .exclude(kind__in=("check", "compile"))
                 .order_by("-pk")[:20]
             ],
             "quota": quota(request.user),

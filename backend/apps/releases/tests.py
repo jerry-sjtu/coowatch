@@ -21,10 +21,18 @@ from apps.projects.models import Member, Project
 from .models import Release
 
 
-def archive(kind):
+def archive(kind, layout="apk"):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as file:
-        file.writestr("description.xml" if kind == "huawei" else "face.json", "{}")
+        if kind == "wearos":
+            if layout == "aab":
+                file.writestr("base/manifest/AndroidManifest.xml", "<manifest/>")
+                file.writestr("base/res/raw/watchface.xml", "<WatchFace/>")
+            else:
+                file.writestr("AndroidManifest.xml", "<manifest/>")
+                file.writestr("res/raw/watchface.xml", "<WatchFace/>")
+        else:
+            file.writestr("description.xml" if kind == "huawei" else "face.json", "{}")
     return data.getvalue()
 
 
@@ -283,3 +291,41 @@ class Pilot(TestCase):
         self.assertTrue(process_one())
         self.assertFalse(finish(old, error="expired"))
         self.assertEqual(Asset.objects.get(public_id=id).state, "ready")
+
+    @override_settings(PILOT_ENABLED={"huawei", "apple", "wearos"})
+    def test_wearos_upload_download_and_release_registration(self):
+        self.login()
+        apk_id = self.upload("wearos", raw=archive("wearos", "apk"))
+        aab_id = self.upload("wearos", raw=archive("wearos", "aab"))
+
+        apk_resp = self.client.get(f"/api/v1/assets/{apk_id}/file")
+        self.assertEqual(apk_resp.status_code, 200)
+        self.assertEqual(
+            apk_resp["Content-Type"], "application/vnd.android.package-archive"
+        )
+        self.assertIn(".apk", apk_resp["Content-Disposition"])
+
+        aab_resp = self.client.get(f"/api/v1/assets/{aab_id}/file")
+        self.assertEqual(aab_resp.status_code, 200)
+        self.assertEqual(aab_resp["Content-Type"], "application/octet-stream")
+        self.assertIn(".aab", aab_resp["Content-Disposition"])
+
+        rel = self.post(
+            "releases",
+            {
+                "project": str(self.project.public_id),
+                "platform": "wearos",
+                "artifact": aab_id,
+                "name": "Tides Wear",
+                "version": "1.0.0",
+            },
+        )
+        self.assertEqual(rel.status_code, 201, rel.content)
+        created = Release.objects.get(public_id=rel.json()["id"])
+        self.assertEqual(created.publisher, "Coowatch")
+        self.assertEqual(created.region, "GLOBAL")
+
+        ws = self.client.get(f"/api/v1/projects/{self.project.public_id}").json()
+        self.assertIn("wearos", ws["enabled"])
+        self.assertEqual(len(ws["releases"]), 1)
+        self.assertEqual(ws["releases"][0]["platform"], "wearos")

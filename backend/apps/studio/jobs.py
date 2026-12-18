@@ -229,10 +229,18 @@ def claim(kinds=None):
     )
     if not job:
         return
-    if job.state == "running" and (job.kind != "check" or job.attempts >= 3):
-        job.state = "review" if job.kind != "check" else "failed"
+    if job.state == "running" and (
+        job.kind not in ("check", "compile") or job.attempts >= 3
+    ):
+        job.state = "review" if job.kind not in ("check", "compile") else "failed"
         job.lease = None
         job.save()
+        if job.kind == "compile" and job.state == "failed":
+            from apps.compiler.models import Build
+
+            Build.objects.filter(task=job, finished_at__isnull=True).update(
+                finished_at=now(), diagnostics={"error": "compile_lease_expired"}
+            )
         return
     job.lease = uuid.uuid4()
     job.attempts += 1
@@ -285,6 +293,14 @@ def work(kinds=None):
     try:
         if job.kind == "check":
             result = inspect(job.inspection)
+        elif job.kind == "compile":
+            from apps.compiler.services import execute_build_task
+
+            outcome = execute_build_task(job)
+            if isinstance(outcome, tuple) and len(outcome) == 2:
+                state, result = outcome
+            elif isinstance(outcome, dict):
+                result = outcome
         else:
             for kind, data in images(job):
                 key = f"private/{job.public_id.hex}/{uuid.uuid4().hex}"
@@ -294,8 +310,26 @@ def work(kinds=None):
         state = "failed"
     except Exception as exc:  # noqa: BLE001 - worker boundary, never log payloads
         log.warning("Studio task %s failed (%s)", job.public_id, type(exc).__name__)
-        state = "review" if settings.IMAGE_GATEWAY and job.kind != "check" else "failed"
-    if not publish(job, state, result, files) or state != "done":
+        state = (
+            "review"
+            if settings.IMAGE_GATEWAY and job.kind not in ("check", "compile")
+            else "failed"
+        )
+        if job.kind == "compile":
+            result = {"error": type(exc).__name__}
+    published = publish(job, state, result, files)
+    if published and job.kind == "compile" and state != "done":
+        from apps.compiler.models import Build
+
+        Build.objects.filter(task=job, finished_at__isnull=True).update(
+            finished_at=now(),
+            diagnostics={
+                "error": result.get("error", "compile_failed")
+                if isinstance(result, dict)
+                else "compile_failed"
+            },
+        )
+    if not published or state != "done":
         for _, _, key in files:
             storage.remove(key)
     return True

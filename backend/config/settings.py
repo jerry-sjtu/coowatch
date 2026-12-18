@@ -12,6 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR.parent / ".env")
 env = os.environ.get
 DEBUG = env("DEBUG") == "1"
+DEMO_LOGIN = DEBUG and env("DEMO_LOGIN") == "1"
 SECRET_KEY = env("SECRET_KEY", "development-only" if DEBUG else "")
 if not SECRET_KEY:
     raise ImproperlyConfigured("Set SECRET_KEY")
@@ -38,6 +39,7 @@ INSTALLED_APPS = [
     "apps.studio",
     "apps.catalog",
     "apps.finance",
+    "apps.compiler",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -110,7 +112,7 @@ SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
 SECURE_SSL_REDIRECT = not DEBUG
 SECURE_REDIRECT_EXEMPT = [r"^healthz$"]
-SECURE_REFERRER_POLICY = "no-referrer"
+SECURE_REFERRER_POLICY = "same-origin"
 if env("TRUST_HTTPS_PROXY") == "1":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 if _csrf_origins := [
@@ -130,8 +132,16 @@ PRIVATE_ROOT = BASE_DIR / "private"
 S3_BUCKET = env("S3_BUCKET", "")
 S3_ENDPOINT = env("S3_ENDPOINT")
 S3_REGION = env("S3_REGION", "auto")
+PLATFORM_DEFAULTS = {
+    "huawei": "1",
+    "apple": "1",
+    "wearos": "1",
+    "garmin": "0",  # Reserved for Phase 6
+}
 PILOT_ENABLED = {
-    p for p in ("huawei", "apple") if env(p.upper() + "_ENABLED", "1") == "1"
+    p
+    for p, default in PLATFORM_DEFAULTS.items()
+    if env(p.upper() + "_ENABLED", default) == "1"
 }
 OAUTH = {
     p: {
@@ -206,3 +216,37 @@ IMAGE_MODEL = (
     env("IMAGE_MODEL", "coowatch-pilot") if IMAGE_GATEWAY else "local-tides-v1"
 )
 IMAGE_DAILY_LIMIT = int(env("IMAGE_DAILY_LIMIT", "20"))
+
+COMPILER_ENABLED = env("COMPILER_ENABLED", "0") == "1"
+COMPILER_VERSION = env("COMPILER_VERSION", "wff-phase5-v1")
+COMPILER_TIMEOUT_SECONDS = int(env("COMPILER_TIMEOUT_SECONDS", "90"))
+COMPILER_JAVA_XMX = env("COMPILER_JAVA_XMX", "1024m")
+ANDROID_AAPT2_BIN = env("ANDROID_AAPT2_BIN", "aapt2")
+ANDROID_ZIPALIGN_BIN = env("ANDROID_ZIPALIGN_BIN", "zipalign")
+ANDROID_APKSIGNER_BIN = env("ANDROID_APKSIGNER_BIN", "apksigner")
+ANDROID_JARSIGNER_BIN = env("ANDROID_JARSIGNER_BIN", "jarsigner")
+ANDROID_KEYTOOL_BIN = env("ANDROID_KEYTOOL_BIN", "keytool")
+ANDROID_JAR_PATH = env(
+    "ANDROID_JAR_PATH", "/opt/android-sdk/platforms/android-34/android.jar"
+)
+ANDROID_BUNDLETOOL_JAR = env("ANDROID_BUNDLETOOL_JAR", "/opt/toolchain/bundletool.jar")
+ANDROID_VALIDATOR_PUSH_JAR = env(
+    "ANDROID_VALIDATOR_PUSH_JAR", "/opt/toolchain/validator-push-cli.jar"
+)
+ANDROID_MIN_SDK = int(env("ANDROID_MIN_SDK", "33"))
+WEAROS_WFF_VERSION = env("WEAROS_WFF_VERSION", "2")
+WEAROS_PACKAGE_PREFIX = env("WEAROS_PACKAGE_PREFIX", "com.coowatch.watchface")
+WEAROS_HOST_PACKAGE = env("WEAROS_HOST_PACKAGE", "com.coowatch.push")
+WEAROS_DEBUG_KEYSTORE_B64 = env("WEAROS_DEBUG_KEYSTORE_B64", "")
+WEAROS_DEBUG_KEYSTORE_PASS = env("WEAROS_DEBUG_KEYSTORE_PASS", "")
+WEAROS_DEBUG_KEY_ALIAS = env("WEAROS_DEBUG_KEY_ALIAS", "")
+WEAROS_DEBUG_KEY_PASS = env("WEAROS_DEBUG_KEY_PASS", "")
+WEAROS_STORE_KEYSTORE_B64 = env("WEAROS_STORE_KEYSTORE_B64", "")
+WEAROS_STORE_KEYSTORE_PASS = env("WEAROS_STORE_KEYSTORE_PASS", "")
+WEAROS_STORE_KEY_ALIAS = env("WEAROS_STORE_KEY_ALIAS", "")
+WEAROS_STORE_KEY_PASS = env("WEAROS_STORE_KEY_PASS", "")
+WEAROS_PUSH_WF_KEYSTORE_B64 = env("WEAROS_PUSH_WF_KEYSTORE_B64", "")
+WEAROS_PUSH_WF_KEYSTORE_PASS = env("WEAROS_PUSH_WF_KEYSTORE_PASS", "")
+WEAROS_PUSH_WF_KEY_ALIAS = env("WEAROS_PUSH_WF_KEY_ALIAS", "")
+WEAROS_PUSH_WF_KEY_PASS = env("WEAROS_PUSH_WF_KEY_PASS", "")
+GARMIN_DEVELOPER_KEY_DER_B64 = env("GARMIN_DEVELOPER_KEY_DER_B64", "")

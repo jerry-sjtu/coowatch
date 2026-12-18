@@ -196,6 +196,24 @@ button.primary:hover:not(:disabled) {
   text-align: center;
   margin-top: 24px;
 }
+.demo-login {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e6ed;
+}
+.demo-login small {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+.demo-actions {
+  display: grid;
+  gap: 8px;
+}
+.demo-actions button {
+  margin-top: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+}
 [role="alert"] {
   color: #a22c21;
 }
