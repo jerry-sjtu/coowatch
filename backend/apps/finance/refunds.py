@@ -12,10 +12,10 @@ from .models import Allocation, Posting, Settlement
 def split(amount, remaining, terms, return_fee):
     total = sum(remaining.values())
     if amount <= 0 or amount > total or min(remaining.values()) < 0:
-        raise Conflict("超过原账可冲余额")
+        raise Conflict("Exceeds refundable balance on original posting")
     if amount == total:
         if remaining["platform"] and not return_fee:
-            raise Conflict("全额冲销须确认剩余服务费退回")
+            raise Conflict("Full reversal requires confirming return of remaining service fee")
         return remaining.copy()
     fee = (
         min(remaining["platform"], (amount * terms["fee_bps"] + 5000) // 10000)
@@ -32,7 +32,7 @@ def split(amount, remaining, terms, return_fee):
             if return_fee and fee + pool <= remaining["platform"]:
                 result["platform"] += pool
                 break
-            raise Conflict("作者余额不足，请人工核对服务费")
+            raise Conflict("Insufficient author balance; manually verify service fee")
         divisor = sum(active.values())
         parts = {k: divmod(pool * w, divisor) for k, w in active.items()}
         extra = pool - sum(q for q, _ in parts.values())
@@ -45,14 +45,14 @@ def split(amount, remaining, terms, return_fee):
 
 def reverse(batch, row, data, source_key):
     if not data.get("original") or type(data.get("return_fee")) is not bool:
-        raise Conflict("请指定原入账及服务费处理依据")
+        raise Conflict("Specify the original posting and service fee handling")
     sale = (
         Posting.objects.select_for_update()
         .filter(public_id=data["original"], original=None)
         .first()
     )
     if not sale:
-        raise Conflict("未找到原销售")
+        raise Conflict("Original sale posting not found")
     old = sale.line
     snap = sale.submission.snapshot
     if (
@@ -68,7 +68,7 @@ def reverse(batch, row, data, source_key):
         or row.sold_at < old.sold_at
         or sha(bytes(snap.document)) != snap.digest
     ):
-        raise Conflict("原销售、主体、时间、币种或快照不匹配")
+        raise Conflict("Mismatch in original sale, publisher, timestamp, currency, or snapshot")
     originals = {
         a.party: a for a in sale.allocations.annotate(delta=Sum("refunds__amount"))
     }
@@ -77,10 +77,10 @@ def reverse(batch, row, data, source_key):
         sum(a.amount for a in originals.values()) != old.net_minor
         or "platform" not in balances
     ):
-        raise Conflict("原分配不平")
+        raise Conflict("Original allocation sum mismatch")
     amounts = split(-row.net_minor, balances, document(snap), data["return_fee"])
     if sum(amounts.values()) != -row.net_minor:
-        raise Conflict("冲销金额不平")
+        raise Conflict("Reversal allocation sum mismatch")
     refund = Posting.objects.create(
         original=sale,
         line=row,

@@ -18,8 +18,8 @@ const latest = computed(() => props.release);
 const apple = computed(() => latest.value?.platform === "apple");
 const terms = ref({
   price_minor: 0,
-  currency: "CNY",
-  region: "CN",
+  currency: "USD",
+  region: "US",
   publisher: "",
 });
 watch(
@@ -27,7 +27,7 @@ watch(
   (r, old) => {
     if (!r) return;
     const changed = r.id !== old?.id;
-    if (changed || !terms.value.region) terms.value.region = r.region || "CN";
+    if (changed || !terms.value.region) terms.value.region = r.region || "US";
     if (changed || !terms.value.publisher)
       terms.value.publisher = r.publisher || "";
     if (apple.value) terms.value.price_minor = 0;
@@ -89,7 +89,7 @@ function inspect() {
     });
     const job = await waitJob(task);
     if (job.state !== "done")
-      throw new Error("预检未完成，请检查 Worker 后重试");
+      throw new Error("Preflight did not complete; check the worker and retry");
     checked.value = job;
   });
 }
@@ -124,25 +124,25 @@ function approve() {
   <div class="sign">
     <div class="box">
       <div class="row">
-        <h3>发行候选</h3>
-        <button @click="emit('packages')">终包与实测</button>
+        <h3>Release Candidate</h3>
+        <button @click="emit('packages')">Packages &amp; Tests</button>
       </div>
-      <p v-if="!head">请先保存主线版本。</p>
+      <p v-if="!head">Save a mainline version first.</p>
       <p v-else-if="!release || release.revision !== head.id">
-        请先登记与当前主线匹配的终包。
+        Register a package matching the current mainline first.
       </p>
       <template v-else>
         <p>
           {{ release.name }} · {{ release.version }} ·
-          {{ test?.device || "待实测" }} {{ test?.watch_os }}
+          {{ test?.device || "Awaiting test" }} {{ test?.watch_os }}
         </p>
         <div class="pair compare">
           <div>
-            <Face :design="head.cff" /><small>模拟 · v{{ head.seq }}</small>
+            <Face :design="head.cff" /><small>Simulated · v{{ head.seq }}</small>
           </div>
           <div>
-            <img v-if="test" :src="art(test.photo)" alt="实拍" /><small
-              >真机 · {{ test?.result === "pass" ? "已通过" : "待验证" }}</small
+            <img v-if="test" :src="art(test.photo)" alt="Device photo" /><small
+              >Device · {{ test?.result === "pass" ? "Passed" : "Unverified" }}</small
             >
           </div>
         </div>
@@ -152,21 +152,21 @@ function approve() {
           <form @submit.prevent="inspect">
             <div class="pair">
               <label
-                >发行主体<input
+                >Publisher<input
                   v-model="terms.publisher"
                   required
                   :readonly="!apple"
                   maxlength="100"
               /></label>
               <label
-                >地区<input
+                >Region<input
                   v-model="terms.region"
                   :readonly="!apple"
                   maxlength="64"
                   required
               /></label>
               <label
-                >价格（最小货币单位）<input
+                >Price (minor units)<input
                   type="number"
                   min="0"
                   v-model.number="terms.price_minor"
@@ -174,7 +174,7 @@ function approve() {
                   required
               /></label>
               <label
-                >币种<input
+                >Currency<input
                   v-model="terms.currency"
                   pattern="[A-Z]{3}"
                   maxlength="3"
@@ -182,7 +182,7 @@ function approve() {
               /></label>
             </div>
             <button class="primary" :disabled="busy || !synced">
-              {{ busy ? "处理中…" : "运行预检" }}
+              {{ busy ? "Processing…" : "Run Preflight" }}
             </button>
           </form>
           <form @submit.prevent="freeze" v-if="checked && previous === current">
@@ -190,19 +190,19 @@ function approve() {
               {{ b }}
             </p>
             <template v-if="!checked.result.blocks?.length">
-              <h3>预检通过 · 署名与分配</h3>
+              <h3>Preflight Passed · Sign-off &amp; Shares</h3>
               <label v-if="checked.result.warnings?.length"
-                >{{ checked.result.warnings.join("、")
-                }}<input v-model="reason" placeholder="填写放行理由" required
+                >{{ checked.result.warnings.join(", ")
+                }}<input v-model="reason" placeholder="Reason for bypassing warnings" required
               /></label>
               <label
-                >终包与主线、实测差异确认<textarea
+                >Package vs. Mainline &amp; Test Differences<textarea
                   v-model="confirmed"
                   required
-                  placeholder="核对文件和实拍后说明差异，或填写一致"
+                  placeholder="Describe any differences after checking files and device photos, or enter None"
                 ></textarea>
               </label>
-              <p>所有成员均须确认，含零分成作者。100 基点 = 1%。</p>
+              <p>All members must confirm, including 0% contributors. 100 bps = 1%.</p>
               <label v-for="m in data.members" :key="m.id"
                 >{{ m.name }} · {{ m.id.slice(0, 8)
                 }}<input
@@ -213,18 +213,18 @@ function approve() {
                   required
               /></label>
               <small
-                >合计 {{ total }} /
-                {{ terms.price_minor ? 10000 : 0 }} 基点</small
+                >Total {{ total }} /
+                {{ terms.price_minor ? 10000 : 0 }} bps</small
               >
               <label
-                >平台费率（基点）<input
+                >Platform Fee (bps)<input
                   type="number"
                   v-model.number="fee"
                   min="0"
                   max="10000"
               /></label>
               <label v-if="fee"
-                >协议与收款依据<input v-model="agreement" required
+                >Agreement &amp; Payout Basis<input v-model="agreement" required
               /></label>
               <button
                 :disabled="
@@ -232,7 +232,7 @@ function approve() {
                 "
                 class="primary"
               >
-                {{ snap ? "更新条款并重新签署" : "发起共同签署" }}
+                {{ snap ? "Update Terms &amp; Re-initiate Sign-off" : "Initiate Joint Sign-off" }}
               </button>
             </template>
           </form>
@@ -243,10 +243,10 @@ function approve() {
       <h3>
         {{
           !snap
-            ? "等待发起签署"
+            ? "Awaiting Sign-off"
             : snap.state === "ready"
-              ? "全员已确认 · 待发行"
-              : "共同签署"
+              ? "All Confirmed · Ready to Submit"
+              : "Joint Sign-off"
         }}
       </h3>
       <p role="alert" v-if="error">{{ error }}</p>
@@ -255,14 +255,14 @@ function approve() {
         <p>
           {{ snap.document.publisher }} · {{ snap.document.region }} ·
           {{ snap.document.price_minor }}
-          {{ snap.document.currency }}（最小货币单位）
+          {{ snap.document.currency }} (minor units)
         </p>
         <p>
-          服务费 {{ snap.document.fee_bps / 100 }}%
+          Service fee {{ snap.document.fee_bps / 100 }}%
           {{ snap.document.agreement }}
         </p>
         <p>
-          实测 {{ snap.document.device }} {{ snap.document.watch_os }}
+          Tested {{ snap.document.device }} {{ snap.document.watch_os }}
           {{ snap.document.phone_os }} {{ snap.document.base }}
           {{ snap.document.dependencies }}
         </p>
@@ -271,20 +271,20 @@ function approve() {
         </p>
         <p v-for="a in snap.document.assets" :key="a.layer">
           {{ a.layer }} · {{ a.proof }} · {{ a.region }} ·
-          {{ a.commercial ? "可商用" : "禁商用" }}
+          {{ a.commercial ? "Commercial" : "Non-commercial" }}
         </p>
         <div class="row remark" v-for="a in snap.document.authors" :key="a.id">
-          <b>{{ a.name }} {{ a.id === user ? "（我）" : "" }}</b
+          <b>{{ a.name }} {{ a.id === user ? "(You)" : "" }}</b
           ><span
             >{{ a.bps / 100 }}% ·
-            {{ snap.signed.includes(a.id) ? "已确认" : "待确认" }}</span
+            {{ snap.signed.includes(a.id) ? "Confirmed" : "Pending" }}</span
           >
         </div>
         <details>
-          <summary>查看完整冻结条款</summary>
+          <summary>View Full Frozen Terms</summary>
           <pre>{{ JSON.stringify(snap.document, null, 2) }}</pre>
         </details>
-        <code>签署摘要 {{ snap.digest }}</code>
+        <code>Sign-off Digest {{ snap.digest }}</code>
         <template
           v-if="
             !snap.signed.includes(user) &&
@@ -296,19 +296,19 @@ function approve() {
               type="checkbox"
               :checked="signature === snap.digest"
               @change="signature = signature === snap.digest ? '' : snap.digest"
-            />我已核对该版本的授权、署名与分配</label
+            />I have verified the rights, attribution, and revenue split for this version</label
           >
           <button
             class="primary"
             :disabled="signature !== snap.digest || busy || !synced"
             @click="approve"
           >
-            确认本人签署
+            Confirm My Sign-off
           </button>
         </template>
       </template>
       <p v-else>
-        主理人核对终包与实拍后发起签署。更换终包或修改主线将使原签署失效。
+        The owner initiates sign-off after reviewing the package and device photos. Replacing the package or editing mainline invalidates prior sign-offs.
       </p>
     </article>
   </div>

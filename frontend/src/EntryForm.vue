@@ -59,7 +59,7 @@ async function save(event: Event) {
         data.evidence = cached.id;
       }
     }
-    progress.value = "正在保存…";
+    progress.value = "Saving…";
     const next = JSON.stringify(data);
     if (last && last !== next) requestKey = crypto.randomUUID();
     last = next;
@@ -79,16 +79,16 @@ async function save(event: Event) {
         <h2>
           {{
             isPackage
-              ? "登记终包"
+              ? "Register Package"
               : mode === "test"
-                ? "记录真机实测"
-                : "登记华为试提交"
+                ? "Log Device Test"
+                : "Log Huawei Trial Submission"
           }}
         </h2>
         <button
           class="plain"
           type="button"
-          aria-label="关闭"
+          aria-label="Close"
           :disabled="!!progress"
           @click="emit('close')"
         >
@@ -96,7 +96,7 @@ async function save(event: Event) {
         </button>
       </div>
       <p>
-        {{ apple ? "Apple Watch" : "华为手表" }} ·
+        {{ apple ? "Apple Watch" : "Huawei Watch" }} ·
         {{ release ? release.name + " / " + release.version : project.name }}
       </p>
       <fieldset :disabled="!!progress">
@@ -104,44 +104,44 @@ async function save(event: Event) {
           <p>
             {{
               binding
-                ? "将绑定主线 v" + binding.seq + "，请确认终包对应此版。"
-                : "尚无主线，本次登记仅作记录，不能用于签署。"
+                ? "Will bind to mainline v" + binding.seq + ". Confirm this package matches that version."
+                : "No mainline version yet; this registration is record-only and cannot be used for sign-off."
             }}
           </p>
           <label
-            >表盘名称<input
+            >Watch Face Name<input
               name="name"
               :value="project.name"
               maxlength="100"
               required
           /></label>
           <label
-            >版本号<input
+            >Version<input
               name="version"
-              placeholder="例如 1.0.0"
+              placeholder="e.g. 1.0.0"
               maxlength="40"
               required
           /></label>
           <template v-if="apple">
             <label
-              >系统底版<input name="base" required maxlength="100"
+              >Base Face<input name="base" required maxlength="100"
             /></label>
             <label
-              >依赖 App 与费用<input
+              >Required Apps &amp; Cost<input
                 name="dependencies"
-                placeholder="没有依赖请填写“无”"
+                placeholder='Enter "None" if no dependencies'
                 required
                 maxlength="300"
             /></label>
           </template>
           <template v-else>
             <label
-              >发行主体<input name="publisher" required maxlength="100"
+              >Publisher<input name="publisher" required maxlength="100"
             /></label>
-            <label>地区<input name="region" required maxlength="64" /></label>
+            <label>Region<input name="region" required maxlength="64" /></label>
           </template>
           <label class="wide"
-            >终包 · {{ apple ? ".watchface" : ".hwt" }}，最大 32 MB
+            >Package · {{ apple ? ".watchface" : ".hwt" }}, max 32 MB
             <input
               name="file"
               type="file"
@@ -149,22 +149,22 @@ async function save(event: Event) {
               :accept="apple ? '.watchface' : '.hwt'"
           /></label>
           <small class="wide"
-            >终包登记后不可替换。改版请使用新版本号并重新实测。</small
+            >Registered packages cannot be replaced. Use a new version number and re-test for updates.</small
           >
         </template>
         <template v-else>
           <template v-if="mode === 'test'">
             <label
-              >手表型号<input name="device" required maxlength="100"
+              >Watch Model<input name="device" required maxlength="100"
             /></label>
             <label
-              >手表系统<input name="watch_os" required maxlength="80"
+              >Watch OS<input name="watch_os" required maxlength="80"
             /></label>
             <label v-if="apple"
-              >iPhone 系统<input name="phone_os" required maxlength="80"
+              >iPhone OS<input name="phone_os" required maxlength="80"
             /></label>
             <label
-              >实测时间<input
+              >Test Time<input
                 name="tested_at"
                 type="datetime-local"
                 step="0.001"
@@ -172,47 +172,47 @@ async function save(event: Event) {
                 :value="localTime"
             /></label>
             <label
-              >实测结果<select name="result" required>
-                <option value="">请选择</option>
+              >Test Result<select name="result" required>
+                <option value="">Select</option>
                 <option value="pass">
-                  {{ apple ? "Safari 添加成功" : "显示正常" }}
+                  {{ apple ? "Added via Safari" : "Displayed properly" }}
                 </option>
-                <option value="fail">未通过</option>
-                <option value="blocked">受阻</option>
+                <option value="fail">Failed</option>
+                <option value="blocked">Blocked</option>
               </select></label
             >
             <label class="wide"
               >{{
                 apple
-                  ? "Safari 添加过程、依赖及差异"
-                  : "时间、日期、边界及差异"
+                  ? "Safari installation flow, dependencies, and differences"
+                  : "Time, date, bounds, and visual differences"
               }}<textarea name="notes" required maxlength="1500"></textarea>
             </label>
           </template>
           <template v-else>
             <label
-              >渠道状态<select name="status" required>
-                <option value="">请选择</option>
-                <option value="submitted">已提交</option>
-                <option value="accepted">已通过</option>
-                <option value="rejected">已驳回</option>
-                <option value="blocked">受阻</option>
+              >Channel Status<select name="status" required>
+                <option value="">Select</option>
+                <option value="submitted">Submitted</option>
+                <option value="accepted">Approved</option>
+                <option value="rejected">Rejected</option>
+                <option value="blocked">Blocked</option>
               </select></label
             >
             <label
-              >渠道回执编号<input
+              >Channel Receipt ID<input
                 name="reference"
-                placeholder="受阻时可留空"
+                placeholder="Leave blank if blocked"
                 maxlength="120"
             /></label>
             <label class="wide"
-              >主体资质与核验结果<input
+              >Publisher Qualification &amp; Verification Result<input
                 name="qualification"
                 required
                 maxlength="300"
             /></label>
             <label class="wide"
-              >报表取样情况与可用字段<textarea
+              >Report Sample &amp; Available Fields<textarea
                 name="report_sample"
                 required
                 maxlength="300"
@@ -220,19 +220,19 @@ async function save(event: Event) {
             </label>
           </template>
           <label class="wide"
-            >{{ mode === "test" ? "真机实拍" : "脱敏渠道凭证" }} · JPG /
+            >{{ mode === "test" ? "Device Photo" : "Redacted Channel Proof" }} · JPG /
             PNG<input
               type="file"
               name="file"
               accept="image/jpeg,image/png"
               required
           /></label>
-          <small class="wide">请先遮盖照片中的个人资料、账号和敏感信息。</small>
+          <small class="wide">Redact personal details, account IDs, and sensitive info before uploading.</small>
         </template>
       </fieldset>
       <p v-if="error" role="alert">{{ error }}</p>
       <button class="primary" :disabled="!!progress">
-        {{ progress || "保存登记" }}
+        {{ progress || "Save Entry" }}
       </button>
     </form>
   </dialog>

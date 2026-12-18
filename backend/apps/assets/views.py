@@ -31,7 +31,7 @@ def platform_check(kind):
         kind not in ("photo", "artwork", "preview")
         and kind not in settings.PILOT_ENABLED
     ):
-        raise PermissionDenied("该平台试点已暂停")
+        raise PermissionDenied("Pilot for this platform is paused")
 
 
 def owned(request, id, lock=False):
@@ -47,7 +47,7 @@ def owned(request, id, lock=False):
 
 def pending(asset):
     if asset.state != "pending" or now() - asset.created > timedelta(minutes=15):
-        raise Conflict("上传已结束或过期")
+        raise Conflict("Upload has ended or expired")
 
 
 def info(asset):
@@ -86,14 +86,14 @@ def local_put(request, id):
     asset = owned(request, id)
     pending(asset)
     if request.META.get("CONTENT_LENGTH") != str(asset.size):
-        raise s.ValidationError("上传大小不一致")
+        raise s.ValidationError("Upload size mismatch")
     raw = request.read(asset.size + 1)
     if len(raw) != asset.size:
-        raise s.ValidationError("上传不完整")
+        raise s.ValidationError("Incomplete upload")
     try:
         storage.put(asset.staging_key, raw)
     except FileExistsError:
-        raise Conflict("请重新申请上传")
+        raise Conflict("Please request a new upload URL")
     return Response(status=204)
 
 
@@ -138,7 +138,7 @@ def download(request, id, proxy=False):
         raise Http404
     data = storage.read(asset.object_key, MAX_SIZE)
     if hashlib.sha256(data).hexdigest() != asset.digest:
-        raise Conflict("文件校验失败")
+        raise Conflict("File verification failed")
     if proxy:
         with Image.open(io.BytesIO(data)) as image:
             edge = max(1, min(768, max(image.size) // 2))

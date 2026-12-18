@@ -43,7 +43,7 @@ const {
   problem,
   localIssue,
 } = useDraft(props.user, props.project.id, props.platform);
-const tab = ref("设计"),
+const tab = ref("Design"),
   error = ref(""),
   notice = ref(""),
   busy = ref(false);
@@ -145,7 +145,7 @@ function update(key: keyof Layer, val: unknown) {
 }
 function insert(asset: string) {
   if (draft.value!.cff.layers.length >= 12) {
-    error.value = "最多支持 12 个图层";
+    error.value = "Maximum 12 layers supported";
     return;
   }
   const id = "img" + crypto.randomUUID();
@@ -185,12 +185,12 @@ function restore(r: Version) {
     draft.value!.base = r.id;
     draft.value!.source = null;
   });
-  tab.value = "设计";
+  tab.value = "Design";
 }
 function copyOther() {
   const other = data.value!.other!;
   if (other.cff.layers.some(restricted)) {
-    error.value = "背景含禁改编素材，不能跨平台复用";
+    error.value = "Background contains a non-remixable asset and cannot be reused across platforms";
     return;
   }
   const lost = other.cff.layers
@@ -198,7 +198,7 @@ function copyOther() {
     .map(layerName);
   if (
     !confirm(
-      "将沿用另一端的图片与主题。以下字段将按当前平台重置：" + lost.join("、"),
+      "Reuse images and theme from the other platform. These fields will be reset for this platform: " + lost.join(", "),
     )
   )
     return;
@@ -218,7 +218,7 @@ function submit(asProposal: boolean) {
     const result = await api<{ draft: Draft; id: string }>(
       "drafts/" + d.id + (asProposal ? "/proposals" : "/revisions"),
       {
-        note: note.value.trim() || (asProposal ? "调整布局" : "保存设计"),
+        note: note.value.trim() || (asProposal ? "Adjust layout" : "Save design"),
         minutes: minutes.value,
       },
       undefined,
@@ -231,8 +231,8 @@ function submit(asProposal: boolean) {
     stack.value = [];
     await refresh();
     notice.value = asProposal
-      ? "已提交修改稿，等待主理人采纳"
-      : "已保存主线版本";
+      ? "Proposal submitted; awaiting owner merge"
+      : "Saved mainline version";
     if (asProposal) {
       selectVersion(
         data.value!.history.find(
@@ -241,7 +241,7 @@ function submit(asProposal: boolean) {
             data.value!.proposals.find((p) => p.id === result.id)?.revision,
         )!,
       );
-      tab.value = "版本与协作";
+      tab.value = "Versions & Collaboration";
     }
   });
 }
@@ -261,7 +261,7 @@ async function more(kind: "history" | "assets") {
     >(path + d.next_history);
     if (page.head !== d.head) {
       await refresh();
-      throw new Error("主线已更新，请重新选择版本");
+      throw new Error("Mainline updated; please re-select a version");
     }
     d.history.push(...page.history);
     d.proposals.push(...page.proposals);
@@ -280,7 +280,7 @@ async function comments(append = false) {
   const id = target.value?.id;
   const serial = ++request;
   if (!append) thread.value = { comments: [], next_comments: null };
-  if (!id || tab.value !== "版本与协作") return;
+  if (!id || tab.value !== "Versions & Collaboration") return;
   try {
     const page = await api<Thread>(
       "revisions/" +
@@ -309,7 +309,7 @@ async function decision(path: string, body = {}) {
     if (path.includes("comments/") || path.endsWith("/comments")) {
       await comments();
       feedback.value = "";
-      notice.value = "操作已完成";
+      notice.value = "Done";
       return;
     }
     await refresh();
@@ -328,7 +328,7 @@ async function decision(path: string, body = {}) {
       selectVersion(head.value);
     }
     feedback.value = "";
-    notice.value = "操作已完成";
+    notice.value = "Done";
   });
 }
 function issue(guest = false) {
@@ -360,13 +360,13 @@ function diff(before?: Design, after?: Design) {
       JSON.stringify(before.layers.find((l) => l.id === k)) !==
       JSON.stringify(after.layers.find((l) => l.id === k)),
   );
-  if (before.theme !== after.theme) changed.push("主题");
+  if (before.theme !== after.theme) changed.push("Theme");
   if (
     before.layers.map((l) => l.id).join() !==
     after.layers.map((l) => l.id).join()
   )
-    changed.push("层序");
-  return changed.join("、") || "无差异";
+    changed.push("Layer order");
+  return changed.join(", ") || "No differences";
 }
 </script>
 <template>
@@ -374,16 +374,16 @@ function diff(before?: Design, after?: Design) {
     <div class="row toolbar">
       <nav>
         <button
-          v-for="t in ['设计', '版本与协作', '预检与签署']"
+          v-for="t in ['Design', 'Versions & Collaboration', 'Preflight & Sign-off']"
           :key="t"
           :aria-pressed="tab === t"
           @click="tab = t"
         >
-          {{ t }}</button><button @click="emit('packages')">终包与实测</button>
+          {{ t }}</button><button @click="emit('packages')">Packages &amp; Tests</button>
       </nav>
       <div class="row">
         <small
-          >{{ head ? "主线 v" + head.seq : "尚无主线" }} · {{ label }}</small
+          >{{ head ? "Mainline v" + head.seq : "No mainline yet" }} · {{ label }}</small
         ><button
           @click="
             choices = {};
@@ -392,41 +392,41 @@ function diff(before?: Design, after?: Design) {
           "
           :disabled="busy"
         >
-          刷新
+          Refresh
         </button>
       </div>
     </div>
     <p role="alert" v-if="error || problem || localIssue">
       {{ error || problem || localIssue }}
-      <button v-if="problem && !conflict" @click="save">重新同步</button>
+      <button v-if="problem && !conflict" @click="save">Resync</button>
     </p>
     <p role="status" class="notice" v-if="notice">{{ notice }}</p>
     <template v-if="data && draft">
       <div class="panel" v-if="conflict && cloud">
-        <h3>检测到另一窗口的修改</h3>
-        <p>差异 · {{ diff(cloud.cff, draft.cff) }}。请选择继续编辑的草稿。</p>
+        <h3>Edits detected in another window</h3>
+        <p>Differences · {{ diff(cloud.cff, draft.cff) }}. Choose which draft to keep editing.</p>
         <div class="pair compare">
           <div>
             <Face :design="draft.cff" /><button @click="resolve(true)">
-              将本机草稿存到云端
+              Save local draft to cloud
             </button>
           </div>
           <div>
             <Face :design="cloud.cff" /><button @click="resolve(false)">
-              采用云端草稿
+              Use cloud draft
             </button>
           </div>
         </div>
       </div>
       <div v-if="data.head !== draft.base && head" class="notice">
-        主线已更新，个人草稿仍保留。可提交修改稿进行比较。
+        Mainline updated; your local draft is preserved. Submit a proposal to compare.
         <button :disabled="!synced" @click="restore(head)">
-          从最新主线继续
+          Continue from latest mainline
         </button>
       </div>
-      <section v-show="tab === '设计'" class="board">
+      <section v-show="tab === 'Design'" class="board">
         <aside class="box">
-          <h3>主题模板</h3>
+          <h3>Themes</h3>
           <div class="swatches">
             <button
               v-for="(name, k) in themes"
@@ -440,9 +440,9 @@ function diff(before?: Design, after?: Design) {
             </button>
           </div>
           <button v-if="data.other" @click="copyOther">
-            沿用{{ apple ? "华为" : "Apple" }}版背景
+            Reuse {{ apple ? "Huawei" : "Apple" }} Background
           </button>
-          <h3>图层</h3>
+          <h3>Layers</h3>
           <button
             v-for="l in [...draft.cff.layers].reverse()"
             :key="l.id"
@@ -453,8 +453,8 @@ function diff(before?: Design, after?: Design) {
             <span
               >{{
                 l.type === "image" ? "▧" : l.type === "time" ? "◷" : "▣"
-              }}　{{ layerName(l) }}</span
-            ><small>{{ l.locked ? "已锁定" : l.id.slice(0, 7) }}</small>
+              }} {{ layerName(l) }}</span
+            ><small>{{ l.locked ? "Locked" : l.id.slice(0, 7) }}</small>
           </button>
           <Materials
             :project="project.id"
@@ -468,9 +468,9 @@ function diff(before?: Design, after?: Design) {
         <section class="stage">
           <nav>
             <button @click="undo" :disabled="!stack.length || busy || conflict">
-              ↶ 撤销</button
-            ><button @click="mask = !mask" :aria-pressed="mask">遮罩</button
-            ><button @click="dim = !dim" :aria-pressed="dim">暗色</button>
+              ↶ Undo</button
+            ><button @click="mask = !mask" :aria-pressed="mask">Mask</button
+            ><button @click="dim = !dim" :aria-pressed="dim">Dim</button>
           </nav>
           <div class="surface">
             <div
@@ -492,12 +492,12 @@ function diff(before?: Design, after?: Design) {
             </div>
           </div>
           <nav class="row">
-            <select aria-label="时间模拟" v-model="clock">
+            <select aria-label="Time preview" v-model="clock">
               <option>08:08</option>
               <option>11:11</option>
               <option>23:59</option>
             </select>
-            <select aria-label="日期模拟" v-model="day">
+            <select aria-label="Date preview" v-model="day">
               <option>28</option>
               <option>31</option>
             </select>
@@ -507,30 +507,30 @@ function diff(before?: Design, after?: Design) {
                 min="50"
                 max="125"
                 v-model.number="zoom"
-                aria-label="画布缩放"
+                aria-label="Canvas zoom"
               />{{ zoom }}%</label
             >
           </nav>
           <small
             >{{
-              apple ? "Apple 照片底版 · 系统时间只读" : "华为圆屏 · 466 × 466"
+              apple ? "Apple Photos Base · System time read-only" : "Huawei Round · 466 × 466"
             }}
-            · 模拟效果</small
+            · Simulated preview</small
           >
         </section>
         <aside class="box">
           <template v-if="layer">
             <div class="row">
-              <h3>{{ layerName(layer) }}属性</h3>
+              <h3>{{ layerName(layer) }} Properties</h3>
               <button
                 :disabled="restricted(layer) || (apple && layer.id === 'clock')"
                 @click="update('locked', !layer.locked)"
               >
-                {{ layer.locked ? "解锁" : "锁定" }}
+                {{ layer.locked ? "Unlock" : "Lock" }}
               </button>
             </div>
             <div v-if="restricted(layer)">
-              此素材禁止改编。<button
+              This asset does not allow remixing.<button
                 @click="
                   edit(() => {
                     draft!.cff.layers = draft!.cff.layers.filter(
@@ -540,12 +540,12 @@ function diff(before?: Design, after?: Design) {
                   })
                 "
               >
-                移除素材
+                Remove Asset
               </button>
             </div>
             <fieldset :disabled="muted" class="props">
               <label v-for="(_, i) in layer.anchor" :key="i"
-                >{{ i ? "垂直" : "水平" }} ·
+                >{{ i ? "Vertical" : "Horizontal" }} ·
                 {{ Math.round(layer.anchor[i] * 100) }}%
                 <input
                   type="range"
@@ -563,10 +563,10 @@ function diff(before?: Design, after?: Design) {
                   "
               /></label>
               <button @click="move(layer!.id, [0.5, layer!.anchor[1]])">
-                水平居中
+                Center Horizontally
               </button>
               <label
-                >尺寸<input
+                >Size<input
                   type="range"
                   min=".03"
                   :max="layer.type === 'image' ? 2 : 0.4"
@@ -576,7 +576,7 @@ function diff(before?: Design, after?: Design) {
               /></label>
               <template v-if="layer.type === 'image'">
                 <label v-for="(n, i) in layer.crop" :key="i"
-                  >{{ ["左侧裁切", "顶部裁切", "保留宽度", "保留高度"][i] }} ·
+                  >{{ ["Left crop", "Top crop", "Crop width", "Crop height"][i] }} ·
                   {{ Math.round(n * 100) }}%<input
                     type="range"
                     :min="i < 2 ? 0 : 0.05"
@@ -585,10 +585,10 @@ function diff(before?: Design, after?: Design) {
                     :value="n"
                     @input="crop(i, Number(value($event)))"
                 /></label>
-                <button @click="update('crop', [0, 0, 1, 1])">恢复原图</button>
+                <button @click="update('crop', [0, 0, 1, 1])">Reset Crop</button>
                 <nav>
-                  <button @click="shift(1)">上移</button
-                  ><button @click="shift(-1)">下移</button
+                  <button @click="shift(1)">Move Up</button
+                  ><button @click="shift(-1)">Move Down</button
                   ><button
                     @click="
                       edit(() => {
@@ -599,40 +599,40 @@ function diff(before?: Design, after?: Design) {
                       })
                     "
                   >
-                    移除
+                    Remove
                   </button>
                 </nav>
               </template>
               <template v-else>
                 <div class="pair">
                   <label
-                    >颜色<input
+                    >Color<input
                       type="color"
                       :value="layer.color"
                       @input="update('color', value($event))"
                   /></label>
                   <label
-                    >数字样式<select
+                    >Digit Style<select
                       :value="layer.font || 'round'"
                       @change="update('font', value($event))"
                     >
-                      <option value="round">圆角</option>
-                      <option value="square">方角</option>
+                      <option value="round">Rounded</option>
+                      <option value="square">Square</option>
                     </select></label
                   >
                 </div>
               </template>
             </fieldset>
           </template>
-          <h3>提交版本</h3>
+          <h3>Commit Version</h3>
           <label
-            >修改说明<input
+            >Change Note<input
               maxlength="300"
-              placeholder="例如 调整时间位置"
+              placeholder="e.g. Adjusted clock position"
               v-model="note"
           /></label>
           <label
-            >本次适配耗时（分钟）<input
+            >Adaptation Time (minutes)<input
               type="number"
               min="0"
               v-model.number="minutes"
@@ -643,16 +643,16 @@ function diff(before?: Design, after?: Design) {
             :disabled="!synced || busy || data.head !== draft.base"
             @click="submit(false)"
           >
-            保存主线版本
+            Save Mainline Version
           </button>
           <button v-if="head" :disabled="!synced || busy" @click="submit(true)">
-            提交修改稿
+            Submit Proposal
           </button>
         </aside>
       </section>
-      <section v-if="tab === '版本与协作'" class="collab">
+      <section v-if="tab === 'Versions & Collaboration'" class="collab">
         <aside class="box">
-          <h3>版本历史</h3>
+          <h3>Version History</h3>
           <button
             v-for="r in data.history"
             :key="r.id"
@@ -662,8 +662,8 @@ function diff(before?: Design, after?: Design) {
           >
             <Face :design="r.cff" />
             <div>
-              v{{ r.seq }} · {{ r.main ? "主线" : "修改稿"
-              }}<small>{{ r.author }} · {{ r.minutes }} 分钟</small>
+              v{{ r.seq }} · {{ r.main ? "Mainline" : "Proposal"
+              }}<small>{{ r.author }} · {{ r.minutes }} min</small>
             </div>
           </button>
           <button
@@ -671,27 +671,27 @@ function diff(before?: Design, after?: Design) {
             :disabled="busy"
             @click="run(() => more('history'))"
           >
-            更早的版本
+            Older versions
           </button>
-          <small>{{ data.count }} 版 · 累计 {{ data.minutes }} 分钟</small>
-          <h3>项目成员</h3>
+          <small>{{ data.count }} versions · {{ data.minutes }} min total</small>
+          <h3>Project Members</h3>
           <p v-for="m in data.members" :key="m.id">
-            {{ m.name }} · {{ m.role === "owner" ? "主理人" : "搭档" }}
+            {{ m.name }} · {{ m.role === "owner" ? "Owner" : "Collaborator" }}
           </p>
           <template v-if="owner && head">
             <label
-              >搭档的 Coowatch ID<input
+              >Collaborator Coowatch ID<input
                 v-model="recipient"
-                placeholder="请对方从账号页复制"
+                placeholder="Ask them to copy from Account page"
             /></label>
             <button :disabled="!recipient || busy" @click="issue()">
-              生成邀请链接
+              Generate Invite Link
             </button>
             <button v-if="target?.main" @click="issue(true)">
-              只读预览链接 · v{{ target.seq }}
+              Read-only Preview Link · v{{ target.seq }}
             </button>
             <label v-if="link"
-              >7 天有效，复制链接分享<input
+              >Valid for 7 days; copy to share<input
                 readonly
                 :value="link"
                 @focus="($event.target as HTMLInputElement).select()"
@@ -708,7 +708,7 @@ function diff(before?: Design, after?: Design) {
                   decision('invites/' + l.id + '/revoke');
                 "
               >
-                撤回
+                Revoke
               </button>
             </div>
           </template>
@@ -717,36 +717,36 @@ function diff(before?: Design, after?: Design) {
           <h3>v{{ target.seq }} · {{ target.note }}</h3>
           <div class="compare pair" :class="{ trio: base && !target.main }">
             <div>
-              <Face :design="head.cff" /><small>当前主线 v{{ head.seq }}</small>
+              <Face :design="head.cff" /><small>Current Mainline v{{ head.seq }}</small>
             </div>
             <div>
               <Face
                 :design="target.cff"
                 :pin="pin"
                 @point="collectPoint"
-              /><small>所选版本 v{{ target.seq }} · 点击定位</small>
+              /><small>Selected v{{ target.seq }} · Click to pin</small>
             </div>
             <div v-if="base && !target.main">
-              <Face :design="base.cff" /><small>起始版本 v{{ base.seq }}</small>
+              <Face :design="base.cff" /><small>Base v{{ base.seq }}</small>
             </div>
           </div>
-          <p>与主线差异 · {{ diff(head.cff, target.cff) }}</p>
+          <p>Diff vs. mainline · {{ diff(head.cff, target.cff) }}</p>
           <div v-if="proposal">
             <p>
               {{
                 proposal.state === "open"
-                  ? "等待采纳"
+                  ? "Awaiting merge"
                   : proposal.state === "merged"
-                    ? "已采纳"
-                    : "已退回"
+                    ? "Merged"
+                    : "Rejected"
               }}
             </p>
             <template v-if="owner && proposal.state === 'open'">
               <label v-for="key in proposal.conflicts" :key="key"
-                >冲突 · {{ key
+                >Conflict · {{ key
                 }}<select v-model="choices[key]">
-                  <option value="main">保留主线</option>
-                  <option value="proposal">采用修改稿</option>
+                  <option value="main">Keep mainline</option>
+                  <option value="proposal">Use proposal</option>
                 </select></label
               >
               <nav>
@@ -764,19 +764,19 @@ function diff(before?: Design, after?: Design) {
                     })
                   "
                 >
-                  采纳修改稿</button
+                  Merge Proposal</button
                 ><button
                   :disabled="busy"
                   @click="decision('proposals/' + proposal.id + '/reject')"
                 >
-                  退回
+                  Reject
                 </button>
               </nav>
             </template>
           </div>
           <nav v-else>
             <button @click="restore(target)" :disabled="!synced">
-              基于此版编辑
+              Edit from This Version
             </button>
             <button
               v-if="owner && head.id !== target.id"
@@ -787,21 +787,21 @@ function diff(before?: Design, after?: Design) {
                 })
               "
             >
-              回滚并新建版本
+              Roll Back &amp; Create Version
             </button>
             <a v-if="owner" :href="'/api/v1/revisions/' + target.id + '/export'"
-              >导出制作素材 ↓</a
+              >Export Production Assets ↓</a
             >
           </nav>
-          <h3>评论 · {{ attach }}</h3>
+          <h3>Comments · {{ attach }}</h3>
           <textarea
             v-model="feedback"
-            placeholder="在右侧表盘上选位置后留言"
+            placeholder="Click a spot on the right dial to leave a comment"
             maxlength="1000"
           ></textarea>
           <nav>
             <label class="check"
-              ><input type="checkbox" v-model="blocking" />阻断项</label
+              ><input type="checkbox" v-model="blocking" />Blocking</label
             ><button
               :disabled="!feedback.trim() || busy"
               @click="
@@ -813,7 +813,7 @@ function diff(before?: Design, after?: Design) {
                 })
               "
             >
-              添加评论
+              Add Comment
             </button>
           </nav>
           <div v-for="c in thread.comments" :key="c.id" class="remark">
@@ -824,24 +824,24 @@ function diff(before?: Design, after?: Design) {
               "
             >
               {{ c.author }} · {{ c.layer }}
-              {{ c.resolved ? "已解决" : c.blocking ? "阻断" : "" }}
+              {{ c.resolved ? "Resolved" : c.blocking ? "Blocking" : "" }}
             </button>
             <p>{{ c.body }}</p>
             <button
               v-if="!c.resolved && (owner || user === c.user)"
               @click="decision('comments/' + c.id + '/resolve')"
             >
-              标记解决
+              Mark Resolved
             </button>
           </div>
           <button v-if="thread.next_comments" @click="comments(true)">
-            更早的评论
+            Older comments
           </button>
         </article>
-        <p v-else>请先保存主线版本，再邀请搭档。</p>
+        <p v-else>Save a mainline version first before inviting collaborators.</p>
       </section>
       <Signing
-        v-if="tab === '预检与签署'"
+        v-if="tab === 'Preflight & Sign-off'"
         :key="[data.head, release?.id, release?.tests.at(-1)?.id].join()"
         :data="data"
         :user="user"

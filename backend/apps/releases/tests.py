@@ -50,7 +50,7 @@ class Pilot(TestCase):
         self.addCleanup(folder.cleanup)
         self.enterContext(override_settings(PRIVATE_ROOT=Path(folder.name)))
         self.grant = Admission.objects.create(
-            provider="github", uid="123", display_name="林", initial_role="owner"
+            provider="github", uid="123", display_name="Lin", initial_role="owner"
         )
 
     def auth(self, p="github", uid="123", purpose="login"):
@@ -105,14 +105,14 @@ class Pilot(TestCase):
         data = {
             "platform": kind,
             "artifact": item,
-            "name": "潮汐",
+            "name": "Tides",
             "version": version,
             "project": str(self.project.public_id),
         }
         if kind == "apple":
-            data.update(base="Photos", dependencies="无")
+            data.update(base="Photos", dependencies="None")
         else:
-            data.update(publisher="试点", region="CN")
+            data.update(publisher="Pilot", region="US")
         return data
 
     def test_login_logout_admin_and_revocation(self):
@@ -235,8 +235,8 @@ class Pilot(TestCase):
             path = "releases/" + r.json()["id"] + "/trials"
             data = {
                 "status": "submitted",
-                "qualification": "已查验",
-                "report_sample": "待取样",
+                "qualification": "Verified",
+                "report_sample": "Pending sample",
                 "evidence": self.upload("photo"),
             }
             self.assertEqual(self.post(path, data).status_code, 400)

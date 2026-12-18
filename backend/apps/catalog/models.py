@@ -56,7 +56,7 @@ class Submission(Entry):
     withdrawal = m.CharField(max_length=500, blank=True)
 
     class Meta:
-        permissions = [("verify_submission", "核验上线证据")]
+        permissions = [("verify_submission", "Verify release submission evidence")]
         indexes = [
             m.Index(fields=["external_id", "start", "end"]),
             m.Index(fields=["external_id", "channel_start", "channel_end"]),

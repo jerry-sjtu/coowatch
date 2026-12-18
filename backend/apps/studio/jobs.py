@@ -57,7 +57,7 @@ def quota(user):
 def reserve(user):
     User.objects.select_for_update().get(pk=user.pk)
     if not quota(user):
-        raise Conflict("今天的生成额度已用完")
+        raise Conflict("Daily generation quota exhausted")
 
 
 class Prompt(s.Serializer):
@@ -72,7 +72,7 @@ def generate(request):
     data = validate(Prompt, request)
     member = membership(request, data.pop("project"), True)
     if settings.IMAGE_GATEWAY and not data["consent"]:
-        raise s.ValidationError("请确认向模型服务发送提示词")
+        raise s.ValidationError("Please confirm sending the prompt to the generation service")
 
     def create():
         reserve(request.user)
@@ -104,7 +104,7 @@ def upscale(request, id):
         or parent.model != settings.IMAGE_MODEL
         or (settings.IMAGE_GATEWAY and not parent.payload["consent"])
     ):
-        raise Conflict("候选图或模型已变化")
+        raise Conflict("Candidate image or model has changed")
 
     def create():
         asset = get_object_or_404(
@@ -148,7 +148,7 @@ def retry(request, id):
             or job.created.date() != now().date()
             or job.attempts >= 3
         ):
-            raise Conflict("无法继续重试，请重新生成")
+            raise Conflict("Cannot retry further; please generate a new job")
         reserve(request.user)
         job.state = "queued"
         job.due = now()

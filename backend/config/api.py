@@ -52,7 +52,7 @@ def error_response(exc, context):
     raw = data.get("detail") if isinstance(data, dict) else None
     response.data = {
         "code": getattr(raw, "code", "invalid").upper(),
-        "message": str(raw or "请检查提交的内容"),
+        "message": str(raw or "Please check the submitted content"),
         "details": data if not raw else {},
         "request_id": context["request"].request_id,
     }
@@ -63,7 +63,7 @@ def csrf_failure(request, reason=""):
     return JsonResponse(
         {
             "code": "CSRF",
-            "message": "请刷新页面后重试",
+            "message": "Please refresh the page and try again",
             "details": {},
             "request_id": str(getattr(request, "request_id", uuid.uuid4())),
         },
@@ -98,7 +98,7 @@ def write_once(request, model, create):
         defaults={"digest": fingerprint},
     )
     if receipt.digest != fingerprint:
-        raise Conflict("同一请求标识已用于不同内容", code="key_reused")
+        raise Conflict("Idempotency-Key already used for different content", code="key_reused")
     if not new:
         return model.objects.get(public_id=receipt.result)
     result = create()

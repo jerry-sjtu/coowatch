@@ -72,7 +72,7 @@ def metrics(request):
         start = datetime.strptime(month, "%Y-%m").replace(tzinfo=SETTLEMENT_ZONE)
         end = (start + timedelta(days=32)).replace(day=1)
     except (ValueError, OverflowError):
-        raise ValidationError("账期格式 YYYY-MM")
+        raise ValidationError("Period must be in YYYY-MM format")
     window = dict(created__gte=start, created__lt=end)
     current = live_submissions()
     paid = set()

@@ -35,13 +35,13 @@ export function useDraft(user: string, project: string, platform: Platform) {
     await update<Draft | undefined>(key, (current) =>
       JSON.stringify(current) === value ? undefined : current,
     ).catch(() => {
-      localIssue.value = "本机备份清理失败";
+      localIssue.value = "Failed to clear local backup";
     });
   }
   function keep() {
     if (!draft.value) return;
     set(key, clone(draft.value)).catch(
-      () => (localIssue.value = "无法写入本机，请保持联网"),
+      () => (localIssue.value = "Unable to save locally; please stay online"),
     );
   }
   async function refresh(initial = false) {
@@ -88,7 +88,7 @@ export function useDraft(user: string, project: string, platform: Platform) {
     )
       return;
     if (!valid(draft.value.cff)) {
-      problem.value = "请检查图层参数";
+      problem.value = "Please check layer parameters";
       return;
     }
     const mark = version,
@@ -161,16 +161,16 @@ export function useDraft(user: string, project: string, platform: Platform) {
   });
   const label = computed(() =>
     offline.value
-      ? "离线 · 待同步"
+      ? "Offline · Pending sync"
       : conflict.value
-        ? "版本冲突"
+        ? "Version conflict"
         : problem.value
-          ? "同步失败"
+          ? "Sync failed"
           : saving.value
-            ? "正在保存"
+            ? "Saving..."
             : pending.value
-              ? "待同步"
-              : "已保存",
+              ? "Pending sync"
+              : "Saved",
   );
   return {
     data,

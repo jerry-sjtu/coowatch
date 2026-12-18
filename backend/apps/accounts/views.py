@@ -138,7 +138,7 @@ def establish(request, entry, uid):
             account = SocialAccount.objects.create(user=user, **identity)
             if grant.initial_role:
                 project, _ = Project.objects.get_or_create(
-                    slug="tides", defaults={"name": "潮汐"}
+                    slug="tides", defaults={"name": "Tides"}
                 )
                 Member.objects.create(
                     user=user, project=project, role=grant.initial_role

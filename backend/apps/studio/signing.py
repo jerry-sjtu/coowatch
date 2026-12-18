@@ -47,9 +47,9 @@ def blockers(check):
     terms = check.task.payload
     issues = []
     if r.revision_id != rev.pk or r != latest(r) or rev.variant.head_id != rev.pk:
-        issues.append("主线或终包已更新，请重新预检")
+        issues.append("Mainline or package updated; please re-run preflight")
     if r.artifact.state != "ready" or r.artifact.kind != r.platform:
-        issues.append("终包未就绪或平台不符")
+        issues.append("Package not ready or platform mismatch")
     test = evidence(r)
     if (
         not test
@@ -57,29 +57,29 @@ def blockers(check):
         or test.result != "pass"
         or test.photo.state != "ready"
     ):
-        issues.append("缺少最新终包的通过实测及实拍")
+        issues.append("Missing passing device test and photo for the latest package")
     if Comment.objects.filter(
         revision__variant=rev.variant,
         revision__main=True,
         blocking=True,
         resolved=False,
     ).exists():
-        issues.append("请先处理未解决的阻断评论")
+        issues.append("Resolve blocking comments first")
     if forbidden_remix(rev):
-        issues.append("存在未经许可的改编素材")
+        issues.append("Contains unpermitted remixed asset")
     for ref in rev.reference_set.select_related("asset__license"):
         asset = ref.asset
         why = None
         if asset.state != "ready":
-            why = "素材不可用"
+            why = "Asset unavailable"
         elif not hasattr(asset, "license"):
-            why = "未登记许可"
+            why = "License not registered"
         elif asset.license.expires and asset.license.expires <= now():
-            why = "许可过期"
+            why = "License expired"
         elif asset.license.region not in ("*", terms["region"]):
-            why = "许可地区不符"
+            why = "License region mismatch"
         elif terms["price_minor"] and not asset.license.commercial:
-            why = "不允许商用"
+            why = "Commercial use not permitted"
         if why:
             issues.append(f"{ref.layer} · {uid(asset)} · {why}")
     return issues
@@ -100,7 +100,7 @@ def inspect(check):
                 issues.extend(errors)
                 warnings.update(alerts)
     except (ValueError, FileNotFoundError, s.ValidationError):
-        issues.append("文件缺失、摘要不符或图层无效")
+        issues.append("Missing file, digest mismatch, or invalid layer")
     return {
         "blocks": sorted(set(issues)),
         "warnings": sorted(warnings),
@@ -121,15 +121,15 @@ def preflight(request, id):
     owner(member)
     data = validate(Review, request)
     if uid(v.head) != str(data.pop("revision")) or latest(r) != r:
-        raise Conflict("主线或终包已更新")
+        raise Conflict("Mainline or package updated")
     if r.platform == "apple" and data["price_minor"]:
-        raise s.ValidationError("Apple 试点仅支持免费")
+        raise s.ValidationError("Apple pilot only supports free watch faces")
     if r.platform == "huawei" and (
         r.publisher != data["publisher"] or r.region != data["region"]
     ):
-        raise s.ValidationError("发行主体与地区必须和登记终包一致")
+        raise s.ValidationError("Publisher and region must match the registered package")
     if not r.revision_id or r.revision_id != v.head_id:
-        raise Conflict("该终包未绑定当前设计版本，请登记新终包并实测")
+        raise Conflict("Package is not bound to the current design version; register and test a new package")
 
     def create():
         task = Task.objects.create(
@@ -166,7 +166,7 @@ def verify(check):
             or check.revision.digest != result["revision"]
         )
     ):
-        raise Conflict("预检未通过或证据已变化，请重新预检", code="preflight_changed")
+        raise Conflict("Preflight failed or evidence changed; please re-run preflight", code="preflight_changed")
     return test
 
 
@@ -175,13 +175,13 @@ def freeze(check, terms, member):
     task = check.task
     r, rev = check.release, check.revision
     if task.result["warnings"] and not terms["warning_reason"]:
-        raise s.ValidationError("请填写警告放行理由")
+        raise s.ValidationError("Please provide a reason for bypassing warnings")
     if terms["fee_bps"] and (not terms["agreement"] or not task.payload["price_minor"]):
-        raise s.ValidationError("收费须填写协议与收款依据，免费版费率为零")
+        raise s.ValidationError("Paid releases require agreement and payout basis; free releases must have zero fee")
     shares = terms.pop("shares")
     expected = 10000 if task.payload["price_minor"] else 0
     if sum(shares.values()) != expected:
-        raise s.ValidationError("付费版份额须合计 10000 基点，免费版须全部为零")
+        raise s.ValidationError("Paid shares must total 10000 bps; free releases must all be 0")
     members = {uid(m.user): m.user for m in r.project.member_set.select_related("user")}
     required = {uid(user) for user in rev.contributors.all()} | {
         uid(member.user),
@@ -189,7 +189,7 @@ def freeze(check, terms, member):
     }
     if not required <= shares.keys() <= members.keys():
         raise s.ValidationError(
-            "签署人须包含主理人、终包登记人和所有已采纳贡献者，含零分成作者"
+            "Signers must include the owner, package uploader, and all merged contributors, including 0% authors"
         )
     signers = [members[k] for k in sorted(shares)]
     resources = []
@@ -306,11 +306,11 @@ def approve(request, id):
         or item.digest != digest
         or sha(bytes(item.document)) != digest
     ):
-        raise Conflict("签署版本已失效，请刷新", code="snapshot_changed")
+        raise Conflict("Sign-off snapshot is no longer valid; please refresh", code="snapshot_changed")
     verify(item.inspection)
     signer = item.signer_set.select_for_update().filter(user=request.user).first()
     if not signer:
-        raise PermissionDenied("只能确认本人的署名和分配")
+        raise PermissionDenied("You can only confirm your own signature and share")
     if not signer.signed_at:
         signer.signed_at = now()
         signer.digest = digest

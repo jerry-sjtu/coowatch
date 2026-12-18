@@ -34,7 +34,7 @@ class Package(s.Serializer):
             else ("base", "dependencies")
         )
         if not all(data.get(field) for field in fields):
-            raise s.ValidationError("请补全平台登记信息")
+            raise s.ValidationError("Please complete all required platform fields")
         return data
 
 
@@ -49,7 +49,7 @@ class TestForm(s.Serializer):
 
     def validate_tested_at(self, value):
         if value > now():
-            raise s.ValidationError("实测时间不能晚于当前时间")
+            raise s.ValidationError("Test time cannot be in the future")
         return value
 
 
@@ -62,13 +62,13 @@ class TrialForm(s.Serializer):
 
     def validate(self, data):
         if data["status"] != "blocked" and not data.get("reference"):
-            raise s.ValidationError("请提供渠道回执编号")
+            raise s.ValidationError("Please provide the channel receipt reference")
         return data
 
 
 def allowed(platform):
     if platform not in settings.PILOT_ENABLED:
-        raise PermissionDenied("该平台试点已暂停")
+        raise PermissionDenied("Pilot for this platform is paused")
 
 
 def ready(project, id, kind):
@@ -76,7 +76,7 @@ def ready(project, id, kind):
         Asset.objects.select_for_update(), project=project, public_id=id
     )
     if asset.kind != kind or asset.state != "ready":
-        raise Conflict("请检查文件类型及校验状态", code="asset_unusable")
+        raise Conflict("Please check file type and verification status", code="asset_unusable")
     return asset
 
 
@@ -214,7 +214,7 @@ def register(request):
         )
         head = variant.head if variant else None
         if data.pop("revision", None) != (head.public_id if head else None):
-            raise Conflict("设计主线已变化，请刷新后为当前版本重新登记")
+            raise Conflict("Design head changed; refresh and register for the current version")
         asset = ready(project, data.pop("artifact"), data["platform"])
         if head and (
             asset.created < head.created
@@ -224,14 +224,14 @@ def register(request):
             .exclude(revision=head)
             .exists()
         ):
-            raise Conflict("请为当前设计重新制作并上传终包")
+            raise Conflict("Please build and upload a new package for the current design")
         if (
             Release.objects.filter(artifact=asset).exists()
             or project.release_set.filter(
                 platform=data["platform"], version=data["version"]
             ).exists()
         ):
-            raise Conflict("该终包或版本号已登记")
+            raise Conflict("This package or version number is already registered")
         from apps.studio.signing import evidence_changed
 
         item = Release.objects.create(
@@ -252,10 +252,10 @@ def record(request, id, trial=False):
     member = membership(request, release.project.public_id, True)
     allowed(release.platform)
     if trial and (release.platform != "huawei" or member.role != "owner"):
-        raise PermissionDenied("仅主理人可登记华为试提交")
+        raise PermissionDenied("Only the project owner can record Huawei trial submissions")
     data = validate(TrialForm if trial else TestForm, request)
     if release.platform == "apple" and not data.get("phone_os"):
-        raise s.ValidationError({"phone_os": "请记录 iPhone 系统"})
+        raise s.ValidationError({"phone_os": "Please record the iPhone OS version"})
     model = Trial if trial else DeviceTest
 
     def create():
@@ -271,7 +271,7 @@ def record(request, id, trial=False):
                 .exists()
             )
         ):
-            raise Conflict("请为当前终包上传独立实拍")
+            raise Conflict("Please upload a dedicated device photo for this package")
         item = model.objects.create(release=release, author=request.user, **data)
         if not trial:
             from apps.studio.signing import evidence, evidence_changed

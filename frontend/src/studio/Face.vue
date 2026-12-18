@@ -206,9 +206,9 @@ function move(e: PointerEvent) {
       @pointerup="drag = null"
       @pointercancel="drag = null"
       @lostpointercapture="drag = null"
-      aria-label="表盘模拟画布"
+      aria-label="Watch face preview canvas"
     ></canvas
-    ><small v-if="unavailable">素材加载失败</small>
+    ><small v-if="unavailable">Failed to load asset</small>
   </div>
 </template>
 <style scoped>

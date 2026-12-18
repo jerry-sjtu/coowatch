@@ -50,7 +50,7 @@ class StudioSetup:
         )
         self.a, self.b, self.c = [
             User.objects.create_user(username=name, first_name=name)
-            for name in ("林", "禾", "陌")
+            for name in ("Lin", "He", "Mo")
         ]
         self.clients = {}
         for u in (self.a, self.b, self.c):
@@ -69,7 +69,7 @@ class StudioSetup:
             session["identity"] = identity.pk
             session.save()
             self.clients[u] = client
-        self.p = self.post(self.a, "projects", {"name": "潮汐"})["id"]
+        self.p = self.post(self.a, "projects", {"name": "Tides"})["id"]
         self.project = Project.objects.get(public_id=self.p)
         self.base = "projects/" + self.p
 
@@ -101,7 +101,7 @@ class StudioSetup:
         return self.post(
             u,
             "drafts/" + d["id"] + ("/proposals" if proposal else "/revisions"),
-            {"note": "初版", "minutes": 13},
+            {"note": "Initial", "minutes": 13},
             etag=d["etag"],
             **kw,
         )
@@ -135,12 +135,12 @@ class StudioSetup:
             "releases",
             {
                 "project": self.p,
-                "name": "潮汐",
+                "name": "Tides",
                 "platform": "huawei",
                 "revision": self.studio(self.a)["head"],
                 "version": version,
                 "artifact": asset,
-                "publisher": "设计师",
+                "publisher": "Designer",
                 "region": "CN",
             },
         )
@@ -154,7 +154,7 @@ class StudioSetup:
                     "photo": self.upload("photo", photo()),
                     "tested_at": now().isoformat(),
                     "result": "pass",
-                    "notes": "确认",
+                    "notes": "Confirmed",
                 },
             )
         return "releases/" + r["id"]
@@ -166,9 +166,9 @@ class StudioSetup:
             {
                 "revision": rev,
                 "price_minor": 100,
-                "currency": "CNY",
+                "currency": "USD",
                 "region": "CN",
-                "publisher": "设计师",
+                "publisher": "Designer",
             },
         )
         self.assertTrue(jobs.work())
@@ -249,7 +249,7 @@ class Studio(StudioSetup, TestCase):
         job = self.check(r, merged)
         self.assertEqual(job["result"]["blocks"], [])
         a, b = str(self.a.public_id), str(self.b.public_id)
-        terms = {"job": job["id"], "shares": {a: 10000}, "differences": "确认"}
+        terms = {"job": job["id"], "shares": {a: 10000}, "differences": "Confirmed"}
         self.post(self.a, r + "/snapshots", terms, 400)
         terms["shares"] = {a: 6000, b: 4000}
         item = self.post(self.a, r + "/snapshots", terms)
@@ -282,7 +282,7 @@ class Studio(StudioSetup, TestCase):
                 "project": self.p,
                 "platform": "apple",
                 "revision": rev,
-                "name": "潮汐",
+                "name": "Tides",
                 "artifact": self.upload("apple", archive("apple"), self.b),
                 "version": "1",
                 "base": "Photos",
@@ -297,14 +297,14 @@ class Studio(StudioSetup, TestCase):
             "photo": self.upload("photo", photo()),
             "tested_at": now().isoformat(),
             "result": "pass",
-            "notes": "一致",
+            "notes": "Matches",
         }
         self.post(self.a, path + "/tests", evidence)
         offer = {
             "revision": rev,
-            "publisher": "作者",
+            "publisher": "Author",
             "region": "CN",
-            "currency": "CNY",
+            "currency": "USD",
             "price_minor": 1,
         }
         self.post(self.a, path + "/preflight", offer, 400)
@@ -313,7 +313,7 @@ class Studio(StudioSetup, TestCase):
         self.assertTrue(jobs.work())
         terms = {
             "job": task["id"],
-            "differences": "一致",
+            "differences": "Matches",
             "shares": {str(self.a.public_id): 0},
         }
         self.post(self.a, path + "/snapshots", terms, 400)
@@ -357,7 +357,7 @@ class Studio(StudioSetup, TestCase):
         )
         self.assertEqual(Asset.objects.get(public_id=aid).digest, digest)
         license_path = self.base + "/assets/" + aid + "/license"
-        data = {"region": "*", "commercial": False, "remix": False, "proof": "自用"}
+        data = {"region": "*", "commercial": False, "remix": False, "proof": "Personal"}
         self.post(self.b, license_path, data, 404)
         self.post(self.a, license_path, data)
         self.assertIn(aid, str(self.check(self.package(), rev)["result"]["blocks"]))
@@ -381,7 +381,7 @@ class Studio(StudioSetup, TestCase):
         d["cff"]["layers"][1]["anchor"] = [0.5, 0.34]
         rev = self.submit(self.a, self.save(self.a, d))["id"]
         r = self.package()
-        self.assertIn("重叠", str(self.check(r, rev)))
+        self.assertIn("overlaps", str(self.check(r, rev)))
         rolled = self.post(
             self.a, f"revisions/{first}/rollback", {"expected_head": rev}
         )["id"]
@@ -392,9 +392,9 @@ class Studio(StudioSetup, TestCase):
             {
                 "revision": rolled,
                 "price_minor": 100,
-                "currency": "CNY",
+                "currency": "USD",
                 "region": "CN",
-                "publisher": "设计师",
+                "publisher": "Designer",
             },
             409,
         )
@@ -405,11 +405,11 @@ class Studio(StudioSetup, TestCase):
             {
                 "layer": "clock",
                 "position": [0.5, 0.5],
-                "body": "调整",
+                "body": "Adjust",
                 "blocking": True,
             },
         )
-        self.assertIn("阻断", str(self.check(r, rolled)))
+        self.assertIn("blocking", str(self.check(r, rolled)).lower())
         self.post(self.a, "comments/" + c["id"] + "/resolve")
         self.assertFalse(self.check(r, rolled)["result"]["blocks"])
         data = (
@@ -419,7 +419,7 @@ class Studio(StudioSetup, TestCase):
 
     def test_generation_isolated_and_idempotent(self):
         d = self.studio(self.a)["draft"]
-        request = {"project": self.p, "prompt": "海面"}
+        request = {"project": self.p, "prompt": "ocean"}
         task = self.post(self.a, "ai/jobs", request, key="same")
         self.assertEqual(
             self.post(self.a, "ai/jobs", request, key="same")["id"], task["id"]
@@ -449,7 +449,7 @@ class Studio(StudioSetup, TestCase):
             ),
             patch("apps.studio.jobs.requests.post") as gateway,
         ):
-            body = {"project": self.p, "prompt": "海面"}
+            body = {"project": self.p, "prompt": "ocean"}
             self.post(self.a, "ai/jobs", body, 400)
             body["consent"] = True
             task = self.post(self.a, "ai/jobs", body)

@@ -4,8 +4,10 @@
 :root {
   font:
     15px/1.55 system-ui,
-    "PingFang SC",
-    "Microsoft Yahei",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
     sans-serif;
   color: #14273c;
   background: #f4f6f9;

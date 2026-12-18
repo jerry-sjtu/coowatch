@@ -18,10 +18,10 @@ from apps.studio.render import read_asset
 
 
 class Command(BaseCommand):
-    help = "核对隔离恢复副本中的文件、线上指针、签署与账本"
+    help = "Verify files, live pointers, sign-offs, and ledger in an isolated restore copy"
 
     def add_arguments(self, parser):
-        parser.add_argument("--expect", help="备份时的 SHA-256")
+        parser.add_argument("--expect", help="Expected SHA-256 digest from backup")
 
     def handle(self, *args, **options):
         manifest = sha256()
@@ -29,7 +29,7 @@ class Command(BaseCommand):
 
         def check(item, ok, *fields):
             if not ok:
-                raise CommandError(f"{item._meta.label} {uid(item)} 校验失败")
+                raise CommandError(f"{item._meta.label} {uid(item)} verification failed")
             manifest.update(
                 json.dumps(
                     [item._meta.label, uid(item), *fields],
@@ -42,7 +42,7 @@ class Command(BaseCommand):
             try:
                 read_asset(asset)
             except (OSError, ValueError) as exc:
-                raise CommandError("文件异常 " + uid(asset)) from exc
+                raise CommandError("Invalid or missing asset file " + uid(asset)) from exc
             check(asset, True, asset.digest)
         for snap in Snapshot.objects.order_by("public_id"):
             signers = list(
@@ -213,7 +213,7 @@ class Command(BaseCommand):
             )
         result = manifest.hexdigest()
         if options["expect"] and options["expect"] != result:
-            raise CommandError("恢复摘要与备份不一致")
+            raise CommandError("Restore digest does not match backup")
         self.stdout.write(
             json.dumps(dict(sha256=result, net_minor=totals), sort_keys=True)
         )

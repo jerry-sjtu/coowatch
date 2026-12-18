@@ -98,7 +98,7 @@ export async function api<T>(
         !detail.detail &&
         Object.keys(detail).length
         ? Object.values(detail).flat().join(" ")
-        : payload?.message || "请求失败，请刷新后重试",
+        : payload?.message || "Request failed; please refresh and try again",
     );
   }
   if (payload.csrf) csrf = payload.csrf;
@@ -111,8 +111,8 @@ export async function upload(
   progress: (s: string) => void,
 ) {
   if (!file.size || file.size > 32 * 1024 * 1024)
-    throw new Error("请选择不超过 32 MB 的非空文件");
-  progress("正在上传…");
+    throw new Error("Select a non-empty file up to 32 MB");
+  progress("Uploading…");
   let a = await api<Asset>("assets/uploads", {
     project,
     kind,
@@ -123,8 +123,8 @@ export async function upload(
   };
   if (a.url.startsWith("/")) headers["X-CSRFToken"] = csrf;
   const put = await fetch(a.url, { method: "PUT", headers, body: file });
-  if (!put.ok) throw new Error("上传失败，请重新选择文件");
-  progress("正在校验…");
+  if (!put.ok) throw new Error("Upload failed; please select the file again");
+  progress("Verifying…");
   const path = "assets/" + a.id;
   a = await api<Asset>(path + "/complete", {});
   for (let i = 0; a.state === "checking" && i < 25; i++) {
@@ -136,8 +136,8 @@ export async function upload(
   if (a.state !== "ready")
     throw new Error(
       a.state === "failed"
-        ? "文件未通过校验，请检查格式与内容（" + a.reason + "）"
-        : "校验超时，请确认后台任务运行正常",
+        ? "File verification failed; check format and content (" + a.reason + ")"
+        : "Verification timed out; ensure the background worker is running",
     );
   return a.id;
 }

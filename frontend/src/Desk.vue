@@ -84,7 +84,7 @@ type Statement = Batch & {
     amount: number;
   }[];
 };
-const tabs = ["发行审核", "渠道对账", "我的账单","结算与争议"];
+const tabs = ["Release Review", "Channel Reconciliation", "My Statements", "Settlement & Disputes"];
 const tab = ref(0),
   busy = ref(false),
   notice = ref(""),
@@ -100,7 +100,7 @@ const bills = ref<Statement[]>([]);
 const form = reactive({
   publisher: "",
   period: "",
-  currency: "CNY",
+  currency: "USD",
   simulation: true,
   csv: "",
 });
@@ -113,7 +113,7 @@ function timestamp(value?: string) {
   return value ? new Date(value).toISOString() : undefined;
 }
 function confirmPeriod(r: Submission) {
-  const reason = prompt("填写渠道时间核验依据");
+  const reason = prompt("Enter channel timestamp verification basis");
   if (reason?.trim())
     mutate("submissions/" + r.id + "/channel", {
       channel_start: r.channel_start ? undefined : timestamp(starts[r.id]),
@@ -122,11 +122,11 @@ function confirmPeriod(r: Submission) {
     });
 }
 const states: Record<string, string> = {
-  reviewing: "待核验",
-  live: "已上线",
-  rejected: "已驳回",
-  withdrawn: "已撤回",
-  replaced: "历史版本",
+  reviewing: "Pending review",
+  live: "Live",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+  replaced: "Previous version",
 };
 async function run(action: () => Promise<void>) {
   if (busy.value) return;
@@ -161,16 +161,16 @@ function mutate(path: string, data: object) {
   run(async () => {
     await api(path, data);
     await refresh();
-    notice.value = "已更新";
+    notice.value = "Updated";
   });
 }
 function decide(r: Submission, action: string) {
   const reason = prompt(
     action === "withdraw"
-      ? "撤回站内入口，请记录原因及外部撤回进度"
+      ? "Withdraw site listing; record reason and external takedown status"
       : action === "accept"
-        ? "确认主体资格、授权、终包摘要、隐私及真机实测，华为已在售或 Apple 已在 iPhone Safari 成功添加。填写核验依据"
-        : "请填写驳回理由",
+        ? "Confirm publisher eligibility, rights, package digest, privacy, and device test (Huawei live or Apple added in iPhone Safari). Enter verification basis"
+        : "Enter rejection reason",
   );
   if (!reason?.trim()) return;
   if (action === "withdraw")
@@ -188,7 +188,7 @@ function pick(event: Event) {
   form.csv = "";
   if (file)
     run(async () => {
-      if (file.size > 400000) throw Error("文件过大，请拆分报表");
+      if (file.size > 400000) throw Error("File too large; split the report");
       form.csv = new TextDecoder("utf-8", {
         fatal: true,
         ignoreBOM: true,
@@ -197,11 +197,11 @@ function pick(event: Event) {
 }
 function review(b: Preview, l: Line, accept: boolean, resume = false, dismiss = false) {
   const reason = prompt(
-    dismiss ? "仅当原入账正确、当前行系错报时排除。填写渠道更正依据，操作将保留原始报表。" : resume
-      ? "填写恢复复核依据"
+    dismiss ? "Dismiss only if original posting is valid and this line is misreported. Enter channel correction basis; raw report is preserved." : resume
+      ? "Enter reason for resuming review"
       : accept
-        ? "已核对原件及解析摘要，填写复核依据"
-        : "填写暂缓原因",
+        ? "Verified original report and parsed digest; enter review basis"
+        : "Enter hold reason",
   );
   if (!reason?.trim()) return;
   run(async () => {
@@ -236,8 +236,8 @@ onMounted(() => run(refresh));
 <template>
   <section class="desk">
     <div class="row">
-      <h1>发行与收益</h1>
-      <button :disabled="busy" @click="run(refresh)">刷新列表</button>
+      <h1>Publishing &amp; Payouts</h1>
+      <button :disabled="busy" @click="run(refresh)">Refresh</button>
     </div>
     <nav>
       <button
@@ -254,12 +254,12 @@ onMounted(() => run(refresh));
         {{ name }}
       </button>
     </nav>
-    <p role="status" v-if="notice || busy">{{ busy ? "正在处理…" : notice }}</p>
+    <p role="status" v-if="notice || busy">{{ busy ? "Processing…" : notice }}</p>
     <template v-if="tab === 0 && desk">
-      <p>仅已签署并取得项目发行资格的账号可提交。审核通过前保留原有入口。</p>
+      <p>Only designated publishers who signed off may submit. Existing listing stays active until approved.</p>
       <article class="panel" v-for="c in desk.candidates" :key="c.snapshot">
         <h2>{{ c.name }} · {{ c.platform }} v{{ c.version }}</h2>
-        <p>{{ c.publisher }} / {{ c.region }} · 已共同签署</p>
+        <p>{{ c.publisher }} / {{ c.region }} · Co-signed</p>
         <form
           @submit.prevent="
             mutate('releases/' + c.release + '/submit', {
@@ -275,22 +275,22 @@ onMounted(() => run(refresh));
             maxlength="100"
             v-model="external[c.snapshot]"
             :placeholder="
-              c.platform === 'apple' ? '配置登记编号' : '华为渠道作品 ID'
+              c.platform === 'apple' ? 'Config registration ID' : 'Huawei channel item ID'
             "
           />
           <input
             required
             maxlength="500"
             v-model="evidence[c.snapshot]"
-            placeholder="上架回执或 Safari 添加实测证据编号"
+            placeholder="Release receipt or Safari test evidence ID"
           />
           <button class="primary" :disabled="busy">
-            {{ c.relist_of ? "按原条款重新送审" : "提交核验" }}
+            {{ c.relist_of ? "Resubmit under Original Terms" : "Submit for Verification" }}
           </button>
         </form>
       </article>
       <p v-if="!desk.candidates.length && !desk.submissions.length">
-        暂无可提交的版本或审核记录。
+        No candidates or review submissions yet.
       </p>
       <article class="panel" v-for="r in desk.submissions" :key="r.id">
         <div class="row">
@@ -303,18 +303,18 @@ onMounted(() => run(refresh));
           }}<br />{{ r.decision }} {{ r.withdrawal }}
         </p>
         <details>
-          <summary>核对摘要</summary>
-          签署 {{ r.digest }}<br />终包 {{ r.artifact }}
+          <summary>Verify Digests</summary>
+          Sign-off {{ r.digest }}<br />Package {{ r.artifact }}
         </details>
         <template v-if="r.platform === 'huawei' && r.state !== 'rejected'">
           <p v-if="r.channel_start">
-            渠道生效 {{ new Date(r.channel_start).toLocaleString() }} ·
+            Channel active {{ new Date(r.channel_start).toLocaleString() }} ·
             {{
               r.channel_end
                 ? new Date(r.channel_end).toLocaleString()
                 : r.state === "live"
-                  ? "生效中"
-                  : "结束时间待核验"
+                  ? "Active"
+                  : "End time pending verification"
             }}
             {{ localZone }}<br />{{ r.channel_proof }}
           </p>
@@ -324,16 +324,16 @@ onMounted(() => run(refresh));
               (!r.channel_start || (r.state !== 'live' && !r.channel_end))
             "
           >
-            <small>请按 {{ localZone }} 填写渠道回执时间</small>
+            <small>Enter channel receipt timestamps in {{ localZone }}</small>
             <label v-if="!r.channel_start"
-              >实际生效时间
+              >Actual Start Time
               <input type="datetime-local" step="1" v-model="starts[r.id]"
             /></label>
             <label v-if="r.state !== 'live'"
               >{{
                 r.state === "reviewing"
-                  ? "旧版结束时间（同一作品连续切换时可留空）"
-                  : "实际结束时间"
+                  ? "Previous Release End Time (optional if seamless swap of same item)"
+                  : "Actual End Time"
               }}
               <input type="datetime-local" step="1" v-model="ends[r.id]"
             /></label>
@@ -342,145 +342,145 @@ onMounted(() => run(refresh));
               :disabled="busy"
               @click="confirmPeriod(r)"
             >
-              核验渠道时间
+              Verify Channel Period
             </button>
           </div>
         </template>
         <nav v-if="r.state === 'reviewing' && r.review">
-          <button class="primary" @click="decide(r, 'accept')">核验上线</button
-          ><button @click="decide(r, 'reject')">驳回</button>
+          <button class="primary" @click="decide(r, 'accept')">Approve &amp; Publish</button
+          ><button @click="decide(r, 'reject')">Reject</button>
         </nav>
         <nav v-if="r.state === 'live'">
-          <a :href="'/w/' + r.slug" target="_blank">打开分享页 ↗</a
+          <a :href="'/w/' + r.slug" target="_blank">Open Share Page ↗</a
           ><button v-if="r.withdraw" @click="decide(r, 'withdraw')">
-            撤回入口
+            Withdraw Listing
           </button>
         </nav>
       </article>
     </template>
     <template v-if="tab === 1 && imports">
       <article class="panel" v-if="imports.publishers.length">
-        <h2>导入华为脱敏报表</h2>
+        <h2>Import Huawei Redacted Report</h2>
         <p>
-          UTF-8 CSV · 账期按北京时间（UTC+8）计算 · 金额使用最小货币单位 · 最多 500 行<br /><code>{{
+          UTF-8 CSV · Period in Beijing Time (UTC+8) · Amounts in minor currency units · Max 500 rows<br /><code>{{
             imports.header
           }}</code>
         </p>
         <form @submit.prevent="upload">
-          <select v-model="form.publisher" aria-label="发行主体">
+          <select v-model="form.publisher" aria-label="Publisher">
             <option v-for="p in imports.publishers" :key="p">{{ p }}</option>
           </select>
           <input
             required
             type="month"
             v-model="form.period"
-            aria-label="账期"
+            aria-label="Period"
             placeholder="YYYY-MM"
           />
           <input
             required
             pattern="[A-Z]{3}"
             v-model="form.currency"
-            aria-label="币种"
+            aria-label="Currency"
           />
-          <select v-model="form.simulation" aria-label="账本">
-            <option :value="true">模拟验算</option>
-            <option :value="false">正式报表</option>
+          <select v-model="form.simulation" aria-label="Ledger">
+            <option :value="true">Simulation</option>
+            <option :value="false">Official Report</option>
           </select>
           <input type="file" accept=".csv" @change="pick" required /><button
             class="primary"
             :disabled="busy || !form.csv"
           >
-            导入预览
+            Import Preview
           </button>
         </form>
       </article>
       <p v-if="!imports.batches.length">
-        暂无报表。指定华为发行人可导入，独立复核员逐行确认。
+        No reports yet. Designated Huawei publishers can import CSVs for line-by-line independent review.
       </p>
       <select
         v-else
-        aria-label="查看批次"
+        aria-label="Select Batch"
         :disabled="busy"
         :value="batch?.id || ''"
         @change="open(($event.target as HTMLSelectElement).value)"
       >
-        <option value="" disabled>选择批次</option>
+        <option value="" disabled>Select batch</option>
         <option v-for="b in imports.batches" :key="b.id" :value="b.id">
-          {{ b.simulation ? "模拟" : "正式" }} · {{ b.publisher }} ·
+          {{ b.simulation ? "Simulation" : "Official" }} · {{ b.publisher }} ·
           {{ b.period }} {{ b.currency }} · {{ b.id.slice(0, 8) }}
         </option>
       </select>
       <article v-if="batch" class="panel">
         <h2>
-          {{ batch.simulation ? "模拟验算" : "正式报表" }} ·
+          {{ batch.simulation ? "Simulation" : "Official Report" }} ·
           {{ batch.publisher }} · {{ batch.period }}
         </h2>
         <p>
-          {{ batch.currency }} 最小单位 · 原始 {{ batch.total }} / 已入账
-          {{ batch.posted }} / 重复或已排除 {{ batch.duplicates }} / 待核对
+          {{ batch.currency }} minor units · Gross {{ batch.total }} / Posted
+          {{ batch.posted }} / Duplicate or Dismissed {{ batch.duplicates }} / Pending
           {{ batch.pending }}
         </p>
         <small
-          >原件 SHA-256 {{ batch.file_hash }}<br />解析 SHA-256
+          >Original SHA-256 {{ batch.file_hash }}<br />Parsed SHA-256
           {{ batch.digest }}</small
         >
         <section v-for="l in batch.lines" :key="l.id">
           <strong
-            >#{{ l.number }} · {{ l.source || l.reference || "无来源编号" }} ·
+            >#{{ l.number }} · {{ l.source || l.reference || "No source ID" }} ·
             {{ l.net_minor }} · {{ l.status }}</strong
           >
           <div>
             {{ l.external_id }} / {{ l.region }} /
-            {{ l.sold_at || "无销售时间" }} {{ l.version }} {{ l.reason }}
+            {{ l.sold_at || "No sale timestamp" }} {{ l.version }} {{ l.reason }}
           </div>
           <small>{{ l.snapshot }}</small>
-          <div v-if="l.posting">入账编号 {{ l.posting }} <span v-if="l.original"> · 冲销 {{ l.original }}</span></div>
-          <div v-if="batch.review && !l.posting && l.status !== '已排除错报' && l.net_minor < 0 && l.status !== '已暂缓'">
-            <input v-model.trim="l.original" placeholder="原销售入账编号（UUID）" />
-            <select v-model="l.fee" aria-label="退款协议">
-              <option :value="undefined" disabled>核实退款协议</option>
-              <option value="yes">按协议退服务费</option>
-              <option value="no">按协议不退服务费</option>
+          <div v-if="l.posting">Posting ID {{ l.posting }} <span v-if="l.original"> · Reverses {{ l.original }}</span></div>
+          <div v-if="batch.review && !l.posting && l.status !== 'Dismissed misreport' && l.net_minor < 0 && l.status !== 'On hold'">
+            <input v-model.trim="l.original" placeholder="Original sale posting ID (UUID)" />
+            <select v-model="l.fee" aria-label="Refund terms">
+              <option :value="undefined" disabled>Verify refund terms</option>
+              <option value="yes">Return service fee per agreement</option>
+              <option value="no">Keep service fee per agreement</option>
             </select>
           </div>
-          <select v-if="batch.review && !l.posting && l.status !== '已排除错报' && l.net_minor > 0" v-model="l.category" aria-label="销售口径">
-            <option :value="undefined">未知（不计销量）</option>
-            <option value="order">已核实外部付费订单</option>
-            <option value="aggregate">外部销量汇总</option>
-            <option value="self">自购</option>
-            <option value="internal">内部测试</option>
+          <select v-if="batch.review && !l.posting && l.status !== 'Dismissed misreport' && l.net_minor > 0" v-model="l.category" aria-label="Order category">
+            <option :value="undefined">Unknown (excluded from order count)</option>
+            <option value="order">Verified external paid order</option>
+            <option value="aggregate">External sales aggregate</option>
+            <option value="self">Self-purchase</option>
+            <option value="internal">Internal test</option>
           </select>
-          <nav v-if="batch.review && l.status !== '已排除错报' && l.status !== '已入账'">
-            <button v-if="l.can_dismiss" :disabled="busy" @click="review(batch,l,false,false,true)">核实并排除错报</button>
+          <nav v-if="batch.review && l.status !== 'Dismissed misreport' && l.status !== 'Posted'">
+            <button v-if="l.can_dismiss" :disabled="busy" @click="review(batch,l,false,false,true)">Verify &amp; Dismiss Misreport</button>
             <button
-              v-if="l.status === '来源已暂缓' && l.hold_batch"
+              v-if="l.status === 'Source on hold' && l.hold_batch"
               :disabled="busy"
               @click="open(l.hold_batch)"
             >
-              查看原暂缓批次
+              View Held Batch
             </button>
             <button
-              v-else-if="l.status === '已暂缓'"
+              v-else-if="l.status === 'On hold'"
               :disabled="busy"
               @click="review(batch, l, false, true)"
             >
-              恢复复核
+              Resume Review
             </button>
             <template v-else>
               <input
                 v-if="!l.source"
                 v-model="l.reference"
-                placeholder="人工查重后的唯一编号"
+                placeholder="Unique ID after manual check"
               />
               <button
                 :disabled="busy || (l.net_minor < 0 ? !l.original || !l.fee : !l.snapshot) || (!l.source && !l.reference)"
                 @click="review(batch, l, true)"
               >
-                {{ l.net_minor < 0 ? "确认冲销" : "确认入账" }}
+                {{ l.net_minor < 0 ? "Confirm Reversal" : "Confirm & Post" }}
               </button>
               <button :disabled="busy" @click="review(batch, l, false)">
-                暂缓
+                Hold
               </button></template
             >
           </nav>
@@ -496,28 +496,28 @@ onMounted(() => run(refresh));
           v-model="sim"
           @change="run(refresh)"
         />
-        查看模拟账单</label
+        View simulation statements</label
       >
       <p>
-        {{ sim ? "模拟验算，不计入真实收益" : "已复核分配，付款进度见「结算与争议」" }} ·
-        金额为最小货币单位
+        {{ sim ? "Simulation only; excluded from actual payouts" : "Reviewed allocations; see Settlement & Disputes for payout status" }} ·
+        Amounts in minor currency units
       </p>
-      <p v-if="!bills.length && !busy">暂无相关明细。</p>
+      <p v-if="!bills.length && !busy">No statements yet.</p>
       <article class="panel" v-for="g in bills" :key="`${g.publisher}:${g.period}:${g.currency}`">
         <div class="row">
           <h2>{{ g.publisher }} · {{ g.period }}</h2>
           <strong>{{ g.currency }} {{ g.total }}</strong>
         </div>
         <section v-for="l in g.lines" :key="l.posting">
-          <b>{{ l.name }} v{{ l.version }} · 我的份额 {{ l.amount }}</b>
+          <b>{{ l.name }} v{{ l.version }} · My share {{ l.amount }}</b>
           <div>
-            渠道净额 {{ l.net }} − 服务费 {{ l.fee }} · 分配比例
+            Channel net {{ l.net }} − Service fee {{ l.fee }} · Share
             {{ l.bps / 100 }}%
           </div>
           <details>
-            <summary>追溯来源</summary>
-            入账 {{ l.posting }} <span v-if="l.original"> · 冲销 {{ l.original }}</span><br/>批次 {{ l.batch }} / 行 {{ l.source }}<br />快照 {{ l.snapshot
-            }}<br />摘要 {{ l.digest }}
+            <summary>Trace Source</summary>
+            Posting {{ l.posting }} <span v-if="l.original"> · Reverses {{ l.original }}</span><br/>Batch {{ l.batch }} / Line {{ l.source }}<br />Snapshot {{ l.snapshot
+            }}<br />Digest {{ l.digest }}
           </details>
         </section>
       </article>

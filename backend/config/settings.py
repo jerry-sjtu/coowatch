@@ -97,7 +97,7 @@ else:
             "TEST": {"CHARSET": "utf8mb4", "COLLATION": "utf8mb4_0900_as_cs"},
         }
     }
-LANGUAGE_CODE = "zh-hans"
+LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_TZ = True
 AUTH_USER_MODEL = "accounts.User"

@@ -58,9 +58,9 @@ def resolve(request, id):
         case.author == request.user
         or case.project.member_set.filter(user=request.user).exists()
     ):
-        raise PermissionDenied("须由项目外审核员处理")
+        raise PermissionDenied("Must be handled by a reviewer outside the project")
     if case.closed:
-        raise Conflict("已结案")
+        raise Conflict("Case already closed")
     case.resolution = validate(Case, request)["evidence"]
     case.closed = now()
     case.resolver = request.user
@@ -135,7 +135,7 @@ def operations(request):
                 currency=batch.currency,
                 party=a.party,
                 name=next(
-                    (x["name"] for x in terms["authors"] if x["id"] == a.party), "平台"
+                    (x["name"] for x in terms["authors"] if x["id"] == a.party), "Platform"
                 ),
                 due=a.amount + (a.delta or 0),
                 paid=payment.amount if payment and payment.paid else 0,
@@ -203,7 +203,7 @@ def proof_bytes(data):
                 raise ValueError
             return output.getvalue()
     except (ValueError, OSError, Image.DecompressionBombError):
-        raise s.ValidationError("请上传清晰的脱敏 JPEG 或 PNG 凭证，最多 600 万像素")
+        raise s.ValidationError("Please upload a clear redacted JPEG or PNG proof (max 6 MP)")
 
 
 @api_view(["POST"])
@@ -231,15 +231,15 @@ def payment(request, id):
 
     def transition():
         if project.frozen:
-            raise Conflict("权属争议中，暂停结算")
+            raise Conflict("Settlement paused due to active ownership dispute")
         if blocked_sales([post]):
-            raise Conflict("来源冲突或暂缓，请先独立复核")
+            raise Conflict("Source conflict or hold active; resolve via independent review first")
         record = Settlement.objects.select_for_update().filter(allocation=a).first()
         due = a.amount + (a.refunds.aggregate(total=Sum("amount"))["total"] or 0)
         amount = data["amount"]
         if action == "prepare":
             if amount != due or (record and record.state != "void"):
-                raise Conflict("请重新核对金额与结算状态")
+                raise Conflict("Please re-verify amount and settlement state")
             record = record or Settlement(allocation=a)
             record.amount = amount
             record.state = "pending"
@@ -255,17 +255,17 @@ def payment(request, id):
                 or record.state != expected[action]
                 or record.amount != amount
             ):
-                raise Conflict("金额或结算状态已变化，请刷新")
+                raise Conflict("Amount or settlement state changed; please refresh")
             if action == "receive":
                 record.state = "received"
                 record.received = now()
             elif action == "confirm_unpaid":
                 if not data.get("reason"):
-                    raise s.ValidationError("请填写未转账核实依据")
+                    raise s.ValidationError("Please provide verification evidence confirming no transfer occurred")
                 record.state = "void"
             else:
                 if action == "pay" and amount != due:
-                    raise Conflict("金额已变化，请重新核对")
+                    raise Conflict("Amount changed; please re-verify")
                 record.proof = proof_bytes(data.get("proof", ""))
                 record.digest = sha(record.proof)
                 record.state = "paid"
@@ -291,7 +291,7 @@ def proof(request, id):
     record = get_object_or_404(Settlement, allocation=a, paid__isnull=False)
     content = bytes(record.proof)
     if sha(content) != record.digest:
-        raise Conflict("凭证摘要不符")
+        raise Conflict("Proof digest mismatch")
     return HttpResponse(content, content_type="image/jpeg")
 
 

@@ -28,9 +28,9 @@ class PhaseFour(Pilot, TestCase):
             self.a,
             "imports",
             dict(
-                publisher="设计师",
+                publisher="Designer",
                 period=period_of(date),
-                currency="CNY",
+                currency="USD",
                 simulation=sim,
                 csv=HEADER + f"\n{ref},HW001,CN,{date.isoformat()},{amount}",
             ),
@@ -40,7 +40,7 @@ class PhaseFour(Pilot, TestCase):
             line=row["id"],
             snapshot=row["snapshot"],
             accept=True,
-            reason="回执",
+            reason="Receipt",
             file_hash=batch["file_hash"],
             digest=batch["digest"],
             category="order",
@@ -57,7 +57,7 @@ class PhaseFour(Pilot, TestCase):
             "submissions/" + uid(self.sub) + "/verify",
             dict(
                 accept=True,
-                reason="回执",
+                reason="Receipt",
                 channel_start=(self.date - timedelta(days=1)).isoformat(),
             ),
         )
@@ -102,18 +102,18 @@ class PhaseFour(Pilot, TestCase):
         self.post(
             self.a,
             settle,
-            dict(action="confirm_unpaid", amount=320, reason="银行核对未付"),
+            dict(action="confirm_unpaid", amount=320, reason="Bank verified unpaid"),
         )
         self.post(self.a, settle, dict(action="prepare", amount=288))
         payload = dict(action="pay", amount=288, proof=b64encode(photo()).decode())
         case = self.post(
-            self.b, "projects/" + self.p + "/disputes", dict(evidence="权属")
+            self.b, "projects/" + self.p + "/disputes", dict(evidence="Ownership")
         )
         self.assertFalse(self.client.get(self.path).json()["profiles"])
         self.post(self.a, settle, payload, 409)
         close = "disputes/" + case["id"] + "/resolve"
-        self.post(self.a, close, dict(evidence="自行处理"), 403)
-        self.post(self.c, close, dict(evidence="核验"))
+        self.post(self.a, close, dict(evidence="Self-resolved"), 403)
+        self.post(self.c, close, dict(evidence="Verified"))
         self.post(self.b, settle, payload, 403)
         self.post(self.a, settle, payload)
         self.post(self.a, settle, payload, 409)
@@ -190,9 +190,9 @@ class PhaseFour(Pilot, TestCase):
             self.a,
             "imports",
             dict(
-                publisher="设计师",
+                publisher="Designer",
                 period=period_of(self.date),
-                currency="CNY",
+                currency="USD",
                 simulation=False,
                 csv=HEADER + f"\nsale,HW001,CN,{self.date.isoformat()},500",
             ),
@@ -213,14 +213,14 @@ class PhaseFour(Pilot, TestCase):
             accept=False,
             dismiss=True,
             snapshot=None,
-            reason="核验渠道更正回执",
+            reason="Verified channel correction receipt",
             digest=batch["digest"],
             file_hash=batch["file_hash"],
         )
         review = f"imports/{batch['id']}/review"
         self.post(self.a, review, decision, 403)
         result = self.post(self.c, review, decision)
-        self.assertEqual(result["lines"][0]["status"], "已排除错报")
+        self.assertEqual(result["lines"][0]["status"], "Dismissed misreport")
         self.post(self.c, review, dict(decision, dismiss=False, accept=True), 409)
         self.post(self.a, path("sale"), pay, key="pay")
         self.assertEqual(
@@ -288,7 +288,7 @@ class PhaseFour(Pilot, TestCase):
             + "/face.watchface?platform=apple&device=pilot&os=1&phone=2&region=CN"
         )
         self.assertEqual(self.client.get(url).status_code, 200)
-        self.post(self.b, "projects/" + self.p + "/disputes", dict(evidence="权属"))
+        self.post(self.b, "projects/" + self.p + "/disputes", dict(evidence="Ownership"))
         self.assertEqual(self.client.get(url).status_code, 410)
 
     def test_metrics(self):
@@ -304,8 +304,8 @@ class PhaseFour(Pilot, TestCase):
             "projects/" + self.p + "/interviews",
             dict(
                 participant=uid(self.b),
-                notes="返工",
-                currency="CNY",
+                notes="Rework",
+                currency="USD",
                 storage=1,
                 support=2,
                 generation=3,
@@ -314,7 +314,7 @@ class PhaseFour(Pilot, TestCase):
         )
         result = self.clients[self.c].get("/api/v1/metrics").json()
         self.assertEqual(result["devices"][0]["success"], 1)
-        self.assertEqual(result["notes"][0]["notes"], "返工")
+        self.assertEqual(result["notes"][0]["notes"], "Rework")
         self.assertEqual(self.clients[self.b].get("/api/v1/metrics").status_code, 403)
 
     def test_rounding(self):
@@ -327,7 +327,7 @@ class PhaseFour(Pilot, TestCase):
         self.sale()
         out = StringIO()
         call_command("verify_restore", stdout=out)
-        self.assertIn("CNY", out.getvalue())
+        self.assertIn("USD", out.getvalue())
         import json
 
         fingerprint = json.loads(out.getvalue())["sha256"]
@@ -348,7 +348,7 @@ class PhaseFour(Pilot, TestCase):
             "submissions/" + uid(self.sub) + "/verify",
             dict(
                 accept=True,
-                reason="回执",
+                reason="Receipt",
                 channel_start=(sale_time - timedelta(hours=1)).isoformat(),
             ),
         )
@@ -362,9 +362,9 @@ class PhaseFour(Pilot, TestCase):
             self.a,
             "imports",
             dict(
-                publisher="设计师",
+                publisher="Designer",
                 period="2024-12",
-                currency="CNY",
+                currency="USD",
                 simulation=False,
                 csv=HEADER + f"\nsale,HW001,CN,{sale_time.isoformat()},500",
             ),
@@ -387,14 +387,14 @@ class PhaseFour(Pilot, TestCase):
             accept=False,
             dismiss=True,
             snapshot=None,
-            reason="跨账期错报核验排除",
+            reason="Cross-period misreport verified and dismissed",
             digest=conflict["digest"],
             file_hash=conflict["file_hash"],
         )
         review_path = f"imports/{conflict['id']}/review"
         self.post(self.a, review_path, decision, 403)
         dismissed = self.post(self.c, review_path, decision)
-        self.assertEqual(dismissed["lines"][0]["status"], "已排除错报")
+        self.assertEqual(dismissed["lines"][0]["status"], "Dismissed misreport")
         self.assertFalse(
             self.clients[self.b].get("/api/v1/operations").json()["entries"][0][
                 "conflict"
@@ -406,9 +406,9 @@ class PhaseFour(Pilot, TestCase):
             self.a,
             "imports",
             dict(
-                publisher="设计师",
+                publisher="Designer",
                 period="2024-11",
-                currency="CNY",
+                currency="USD",
                 simulation=False,
                 csv=HEADER
                 + f"\nsale,HW001,CN,{(sale_time - timedelta(days=1)).isoformat()},700",
@@ -434,12 +434,12 @@ class PhaseFour(Pilot, TestCase):
                 accept=False,
                 dismiss=True,
                 snapshot=None,
-                reason="历史错报排除",
+                reason="Legacy misreport dismissed",
                 digest=legacy_view["digest"],
                 file_hash=legacy_view["file_hash"],
             ),
         )
-        self.assertEqual(legacy_dismissed["lines"][0]["status"], "已排除错报")
+        self.assertEqual(legacy_dismissed["lines"][0]["status"], "Dismissed misreport")
         # Settlement is unblocked and succeeds.
         self.post(self.a, settle, dict(action="prepare", amount=320))
         self.post(
@@ -458,7 +458,7 @@ class PhaseFour(Pilot, TestCase):
             "submissions/" + uid(self.sub) + "/verify",
             dict(
                 accept=True,
-                reason="回执",
+                reason="Receipt",
                 channel_start=(sale_time - timedelta(hours=1)).isoformat(),
             ),
         )
@@ -472,9 +472,9 @@ class PhaseFour(Pilot, TestCase):
             self.a,
             "imports",
             dict(
-                publisher="设计师",
+                publisher="Designer",
                 period="2024-12",
-                currency="CNY",
+                currency="USD",
                 simulation=False,
                 csv=HEADER + f"\nsale,HW001,CN,{sale_time.isoformat()},500",
             ),
@@ -489,7 +489,7 @@ class PhaseFour(Pilot, TestCase):
                 accept=False,
                 dismiss=True,
                 snapshot=None,
-                reason="自行核验",
+                reason="Self-verified",
                 digest=conflict["digest"],
                 file_hash=conflict["file_hash"],
             ),
@@ -531,9 +531,9 @@ class SettlementRace(Pilot, TransactionTestCase):
                 self.a,
                 "imports",
                 dict(
-                    publisher="设计师",
+                    publisher="Designer",
                     period=period_of(date),
-                    currency="CNY",
+                    currency="USD",
                     simulation=False,
                     csv=HEADER + f"\n{source},HW001,CN,{date.isoformat()},{amount}",
                 ),
@@ -543,7 +543,7 @@ class SettlementRace(Pilot, TransactionTestCase):
                 line=line["id"],
                 snapshot=line["snapshot"],
                 accept=True,
-                reason="回执",
+                reason="Receipt",
                 file_hash=batch["file_hash"],
                 digest=batch["digest"],
             )

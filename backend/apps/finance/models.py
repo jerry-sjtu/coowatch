@@ -18,7 +18,7 @@ class Batch(Entry):
         unique_together = (
             ("publisher", "period", "currency", "simulation", "file_hash"),
         )
-        permissions = [("review_batch", "复核报表并过账")]
+        permissions = [("review_batch", "Review import batch and post ledger entries")]
 
 
 class SourceLine(Entry):
@@ -83,7 +83,7 @@ class Settlement(Entry):
     received = m.DateTimeField(null=True)
 
     class Meta:
-        permissions = [("confirm_platform", "确认平台服务费到账")]
+        permissions = [("confirm_platform", "Confirm platform service fee receipt")]
 
 
 class Interview(Entry):

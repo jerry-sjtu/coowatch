@@ -39,7 +39,7 @@ class Browser(StaticLiveServerTestCase):
         from playwright.sync_api import sync_playwright
 
         Admission.objects.create(
-            provider="github", uid="123", display_name="小林", initial_role="owner"
+            provider="github", uid="123", display_name="Lin", initial_role="owner"
         )
         self.client.get("/api/v1/me")
         token = state(self.client.post("/auth/github/start"))
@@ -58,7 +58,7 @@ class Browser(StaticLiveServerTestCase):
             page.set_default_timeout(6000)
             page.on("pageerror", lambda e: print(str(e)))
             page.goto(self.live_server_url)
-            page.get_by_text("登录表盘工作室").wait_for()
+            page.get_by_text("Sign in to Watch Face Studio").wait_for()
 
             def capture(name):
                 if os.getenv("SNAPSHOTS"):
@@ -78,8 +78,8 @@ class Browser(StaticLiveServerTestCase):
                 ]
             )
             page.reload()
-            page.get_by_role("button", name="终包与实测").click()
-            page.get_by_text("尚未登记终包").wait_for()
+            page.get_by_role("button", name="Packages & Tests").click()
+            page.get_by_text("No packages registered yet").wait_for()
             capture("studio")
 
             def submit(data, name, mime):
@@ -89,7 +89,7 @@ class Browser(StaticLiveServerTestCase):
                 with page.expect_response(
                     lambda r: r.url.endswith("/complete")
                 ) as wait:
-                    page.get_by_text("保存登记").click()
+                    page.get_by_text("Save Entry").click()
                 self.assertEqual(wait.value.status, 202)
                 self.assertTrue(worker.submit(check_upload).result())
                 page.locator("dialog").wait_for(state="detached")
@@ -98,12 +98,12 @@ class Browser(StaticLiveServerTestCase):
                 if platform == "apple":
                     page.set_viewport_size({"width": 390, "height": 844})
                     page.get_by_role("button", name="Apple Watch").click()
-                page.get_by_text("＋ 登记终包").click()
+                page.get_by_text("+ Register Package").click()
                 page.locator('[name="version"]').fill("1.0")
                 fields = (
-                    {"base": "照片", "dependencies": "无"}
+                    {"base": "Photos", "dependencies": "None"}
                     if platform == "apple"
-                    else {"publisher": "试点", "region": "CN"}
+                    else {"publisher": "Pilot", "region": "CN"}
                 )
                 for k, v in fields.items():
                     page.locator('[name="' + k + '"]').fill(v)
@@ -112,20 +112,20 @@ class Browser(StaticLiveServerTestCase):
                     "demo.watchface" if platform == "apple" else "demo.hwt",
                     "application/octet-stream",
                 )
-                page.get_by_text("记录实测").click()
+                page.get_by_text("Log Device Test").click()
                 for key in ["device", "watch_os", "notes"] + (
                     ["phone_os"] if platform == "apple" else []
                 ):
                     page.locator('[name="' + key + '"]').fill("Test")
                 page.locator("select[name=result]").select_option("pass")
                 submit(photo(), "example.jpg", "image/jpeg")
-                page.get_by_text("Test · 通过", exact=False).wait_for()
+                page.get_by_text("Test · Passed", exact=False).wait_for()
                 self.assertTrue(
                     page.evaluate(
                         "document.documentElement.scrollWidth<=window.innerWidth"
                     )
                 )
                 capture(platform)
-            page.get_by_text("退出", exact=True).click()
-            page.get_by_text("登录表盘工作室").wait_for()
+            page.get_by_text("Sign out", exact=True).click()
+            page.get_by_text("Sign in to Watch Face Studio").wait_for()
             browser.close()

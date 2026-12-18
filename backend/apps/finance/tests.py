@@ -17,9 +17,9 @@ from .views import HEADER, period_of
 class ReconciliationTests(Pilot, TestCase):
     def report(self, dates, amount=101, prefix="A"):
         return {
-            "publisher": "设计师",
+            "publisher": "Designer",
             "period": period_of(dates[0]),
-            "currency": "CNY",
+            "currency": "USD",
             "simulation": True,
             "csv": HEADER
             + "".join(
@@ -33,7 +33,7 @@ class ReconciliationTests(Pilot, TestCase):
         data = {
             "line": row["id"],
             "accept": True,
-            "reason": "核验",
+            "reason": "Verified",
             "snapshot": row["snapshot"],
             "file_hash": batch["file_hash"],
             "digest": batch["digest"],
@@ -45,7 +45,7 @@ class ReconciliationTests(Pilot, TestCase):
         return self.post(
             self.c,
             "submissions/" + uid(sub) + "/verify",
-            {"accept": True, "reason": "回执", "channel_start": start},
+            {"accept": True, "reason": "Receipt", "channel_start": start},
             status,
         )
 
@@ -71,7 +71,7 @@ class ReconciliationTests(Pilot, TestCase):
         dates = [now()]
         one = self.post(self.a, "imports", self.report(dates))
         two = self.post(self.a, "imports", self.report(dates, 202))
-        self.assertEqual(two["lines"][0]["status"], "同一来源数据不一致")
+        self.assertEqual(two["lines"][0]["status"], "Conflicting data for source")
         self.review(one, 409)
         self.review(two, 409, snapshot=uid(sub.snapshot))
         self.assertFalse(Posting.objects.exists())
@@ -94,12 +94,12 @@ class ReconciliationTests(Pilot, TestCase):
         batch = self.post(self.a, "imports", self.report([now()]))
         self.review(batch, accept=False)
         held = self.clients[self.c].get("/api/v1/imports/" + batch["id"]).json()
-        self.assertEqual(held["lines"][0]["status"], "已暂缓")
+        self.assertEqual(held["lines"][0]["status"], "On hold")
         self.assertEqual(held["pending"], 101)
         self.review(batch, 409)
         self.review(held, 400, resume=True)
         resumed = self.review(held, resume=True, accept=False)
-        self.assertEqual(resumed["lines"][0]["status"], "可入账")
+        self.assertEqual(resumed["lines"][0]["status"], "Ready to post")
         self.assertEqual(self.review(resumed)["posted"], 101)
 
     def test_relist_with_new_evidence_and_preserve_history(self):
@@ -113,11 +113,11 @@ class ReconciliationTests(Pilot, TestCase):
         self.post(
             self.c,
             "submissions/" + uid(old) + "/channel",
-            {"channel_end": end.isoformat(), "reason": "渠道下架"},
+            {"channel_end": end.isoformat(), "reason": "Channel takedown"},
         )
         payload = {
             "external_id": "HW001",
-            "evidence": "重新上架",
+            "evidence": "Relisted",
             "snapshot": candidate["snapshot"],
             "relist_of": uid(old),
         }
@@ -158,10 +158,10 @@ class ReconciliationTests(Pilot, TestCase):
         sub.channel_start = None
         sub.save(update_fields=["channel_start"])
         batch = self.post(self.a, "imports", self.report([now()]))
-        self.assertEqual(batch["lines"][0]["status"], "渠道时间待核验")
+        self.assertEqual(batch["lines"][0]["status"], "Channel period pending verification")
         self.review(batch, 409, snapshot=uid(sub.snapshot))
         path = "submissions/" + uid(sub) + "/channel"
-        dates = {"channel_start": start.isoformat(), "reason": "渠道回执"}
+        dates = {"channel_start": start.isoformat(), "reason": "Channel receipt"}
         self.post(self.a, path, dates, 403)
         self.post(self.c, path, dates)
         self.post(self.c, path, dates, 409)
@@ -223,13 +223,13 @@ class ReconciliationTests(Pilot, TestCase):
         self.review(stale, 409)
         other = self.post(self.a, "imports", dict(payload, csv=payload["csv"] + "\r\n"))
         row = other["lines"][0]
-        self.assertEqual(row["status"], "来源已暂缓")
+        self.assertEqual(row["status"], "Source on hold")
         self.assertEqual(row["hold_batch"], a["id"])
         self.review(other, 409, resume=True, accept=False)
         self.review(other, 409, snapshot=uid(sub.snapshot))
         self.assertFalse(Posting.objects.exists())
         trial = self.post(self.a, "imports", dict(payload, simulation=True))
-        self.assertEqual(trial["lines"][0]["status"], "可入账")
+        self.assertEqual(trial["lines"][0]["status"], "Ready to post")
         self.review(held, resume=True, accept=False)
         self.assertEqual(self.review(stale)["posted"], 101)
         self.review(a, 409)
@@ -243,7 +243,7 @@ class ReconciliationTests(Pilot, TestCase):
         other = self.post(
             self.a, "imports", dict(payload, csv=payload["csv"].replace("A0,", ","))
         )
-        self.assertEqual(other["lines"][0]["status"], "来源已暂缓")
+        self.assertEqual(other["lines"][0]["status"], "Source on hold")
         self.review(other, 409, snapshot=uid(sub.snapshot), reference="manual")
 
     def test_reviewing_submission_does_not_block_reconciliation(self):
@@ -255,7 +255,7 @@ class ReconciliationTests(Pilot, TestCase):
         self.assertIsNone(pending.channel_start)
         batch = self.post(self.a, "imports", self.report([sale]))
         row = batch["lines"][0]
-        self.assertEqual(row["status"], "可入账")
+        self.assertEqual(row["status"], "Ready to post")
         self.assertEqual(row["snapshot"], uid(old.snapshot))
         self.assertEqual(self.review(batch)["posted"], 101)
         # Also works when a withdrawn submission has a verified interval and a new one is reviewing.
@@ -263,10 +263,10 @@ class ReconciliationTests(Pilot, TestCase):
         self.post(
             self.c,
             "submissions/" + uid(old) + "/channel",
-            {"channel_end": now().isoformat(), "reason": "渠道下架"},
+            {"channel_end": now().isoformat(), "reason": "Channel takedown"},
         )
         batch2 = self.post(self.a, "imports", self.report([sale], prefix="B"))
-        self.assertEqual(batch2["lines"][0]["status"], "可入账")
+        self.assertEqual(batch2["lines"][0]["status"], "Ready to post")
         self.assertEqual(self.review(batch2)["posted"], 101)
 
     def test_lock_ordering_across_catalog_and_finance(self):
@@ -325,21 +325,21 @@ class ReconciliationTests(Pilot, TestCase):
         Publisher.objects.create(
             user=self.a,
             project=self.project,
-            name="A发行",
+            name="Publisher A",
             platform="huawei",
-            proof="核验",
+            proof="Verified",
         )
         rel = self.post(
             self.a,
             "releases",
             {
                 "project": self.p,
-                "name": "潮汐",
+                "name": "Tides",
                 "platform": "huawei",
                 "revision": self.rev,
                 "version": "2",
                 "artifact": self.upload("huawei", archive("huawei") + b"2"),
-                "publisher": "A发行",
+                "publisher": "Publisher A",
                 "region": "CN",
             },
         )
@@ -353,7 +353,7 @@ class ReconciliationTests(Pilot, TestCase):
                 "photo": self.upload("photo", photo()),
                 "tested_at": now().isoformat(),
                 "result": "pass",
-                "notes": "确认",
+                "notes": "Confirmed",
             },
         )
         job = self.post(
@@ -362,8 +362,8 @@ class ReconciliationTests(Pilot, TestCase):
             {
                 "revision": self.rev,
                 "price_minor": 100,
-                "currency": "CNY",
-                "publisher": "A发行",
+                "currency": "USD",
+                "publisher": "Publisher A",
                 "region": "CN",
             },
         )
@@ -373,10 +373,10 @@ class ReconciliationTests(Pilot, TestCase):
             r + "/snapshots",
             {
                 "job": job["id"],
-                "differences": "一致",
+                "differences": "Matches",
                 "shares": {uid(self.a): 6000, uid(self.b): 4000},
                 "fee_bps": 2000,
-                "agreement": "协议",
+                "agreement": "Agreement",
             },
         )
         for u in [self.a, self.b]:
@@ -385,7 +385,7 @@ class ReconciliationTests(Pilot, TestCase):
             lambda: self.post(
                 self.a,
                 r + "/submit",
-                {"snapshot": snap["id"], "external_id": "HW002", "evidence": "回执"},
+                {"snapshot": snap["id"], "external_id": "HW002", "evidence": "Receipt"},
             )
         )
         self.assertLess(
@@ -398,13 +398,13 @@ class ReconciliationTests(Pilot, TestCase):
                 "submissions/" + submitted["id"] + "/verify",
                 {
                     "accept": True,
-                    "reason": "更换主体",
+                    "reason": "Switch publisher",
                     "channel_start": switch_at,
                     "previous_end": switch_at,
                 },
             )
         )
-        self.assertEqual(acquired_names, sorted(["A发行", "设计师"]))
+        self.assertEqual(acquired_names, sorted(["Publisher A", "Designer"]))
         self.assertLess(
             replace_locks.index("PublisherLock"), replace_locks.index("Listing")
         )
@@ -414,9 +414,9 @@ class ReconciliationTests(Pilot, TestCase):
             self.a,
             "imports",
             {
-                "publisher": "A发行",
+                "publisher": "Publisher A",
                 "period": period_of(sale),
-                "currency": "CNY",
+                "currency": "USD",
                 "simulation": False,
                 "csv": HEADER + f"\nS1,HW002,CN,{sale.isoformat()},100",
             },
@@ -444,7 +444,7 @@ class ReconciliationTests(Pilot, TestCase):
             lambda: self.post(
                 self.c,
                 "submissions/" + uid(new_sub) + "/channel",
-                {"channel_end": now().isoformat(), "reason": "下架"},
+                {"channel_end": now().isoformat(), "reason": "Takedown"},
             )
         )
         self.assertLess(

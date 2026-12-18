@@ -159,7 +159,7 @@ def render(revision, clock="08:08", date="28", inspect=False):
         if layer["type"] == "image":
             image_layer(canvas, layer, assets[key])
             if texts:
-                blocks.append(f"{key} 请将背景置于文字下方")
+                blocks.append(f"{key} Place background below text")
             continue
         left, top, right, bottom = box(layer, w, h)
         if inspect:
@@ -169,26 +169,26 @@ def render(revision, clock="08:08", date="28", inspect=False):
                     dx = max(r - x, x - w + r, 0)
                     dy = max(r - y, y - h + r, 0)
                     if math.hypot(dx, dy) > r - w * 0.015:
-                        blocks.append(f"{key} 超出安全区")
+                        blocks.append(f"{key} Out of safe area")
             for other, (l, t, a, b) in texts:
                 if max(l, left) < min(a, right) and max(t, top) < min(b, bottom):
-                    blocks.append(f"{key} 与 {other} 重叠")
+                    blocks.append(f"{key} overlaps with {other}")
             if any(
                 layer["type"] == entry["type"]
                 for entry in cff["layers"]
                 if entry["id"] != key
             ):
-                blocks.append(f"{key} 字段重复")
+                blocks.append(f"{key} Duplicate field")
             texts.append((key, (left, top, right, bottom)))
             bg = ImageStat.Stat(
                 canvas.crop((left, top, right, bottom)).convert("L")
             ).mean[0]
             fg = Image.new("RGB", (1, 1), layer["color"]).convert("L").getpixel((0, 0))
             if abs(bg - fg) < 80:
-                warnings.append(f"{key} 亮度差偏低")
+                warnings.append(f"{key} Low contrast")
         draw_digits(canvas, layer, clock if layer["type"] == "time" else date)
     if not any(n["type"] == "time" for n in cff["layers"]):
-        blocks.append("缺少时间图层")
+        blocks.append("Missing time layer")
     mask = Image.new("L", (w, h))
     ImageDraw.Draw(mask).rounded_rectangle(
         (0, 0, w - 1, h - 1), radius=w * g["radius"], fill=255

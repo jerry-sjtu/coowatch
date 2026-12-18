@@ -12,15 +12,15 @@ const progress = ref(""),
 let alive = true;
 onUnmounted(() => (alive = false));
 const states: Record<string, string> = {
-  queued: "排队中",
-  running: "生成中",
-  failed: "生成失败",
-  review: "结果待人工核对",
-  done: "完成",
+  queued: "Queued",
+  running: "Generating",
+  failed: "Generation failed",
+  review: "Pending manual review",
+  done: "Done",
 };
 async function perform(fn: () => Promise<void>) {
   if (progress.value) return;
-  progress.value = "处理中…";
+  progress.value = "Processing…";
   error.value = "";
   try {
     await fn();
@@ -45,7 +45,7 @@ async function send(path: string, body: object) {
     const key = sessionStorage.getItem(slot) ?? crypto.randomUUID();
     sessionStorage.setItem(slot, key);
     const j = await api<Job>(path, body, key);
-    progress.value = "正在生成，可继续编辑";
+    progress.value = "Generating; you can continue editing";
     emit("refresh");
     const done = await waitJob(j);
     if (["done", "failed", "review"].includes(done.state))
@@ -96,9 +96,9 @@ async function register(e: Event) {
 }
 </script>
 <template>
-  <h3>项目素材</h3>
+  <h3>Project Assets</h3>
   <label class="upload"
-    >＋ 上传 PNG / JPEG<input
+    >+ Upload PNG / JPEG<input
       type="file"
       accept="image/png,image/jpeg"
       hidden
@@ -106,30 +106,30 @@ async function register(e: Event) {
       @change="pick"
   /></label>
   <details>
-    <summary>生成背景 · 剩余 {{ data.quota }}</summary>
+    <summary>Generate Background · {{ data.quota }} left</summary>
     <small>{{
-      data.external ? data.model : "本地程序样图 · 未接入外部模型"
+      data.external ? data.model : "Local procedural samples · External model not configured"
     }}</small>
     <textarea
       v-model="prompt"
-      placeholder="深蓝海面，月亮在下方，顶部留白"
+      placeholder="Deep blue ocean, moon below, open sky at top"
       maxlength="800"
     />
     <label v-if="data.external" class="check"
       ><input
         type="checkbox"
         v-model="consent"
-      />允许将提示词和选中的候选图发送给生成服务</label
+      />Allow sending prompt and selected candidate to the generation service</label
     >
     <button
       :disabled="!!progress || !prompt.trim() || (data.external && !consent)"
       @click="send('ai/jobs', { project, prompt, consent })"
     >
-      生成两张候选图
+      Generate 2 Candidates
     </button>
     <div v-for="j in data.jobs" :key="j.id" class="job">
       <small
-        >{{ j.kind === "preview" ? "候选" : "高清" }} · {{ states[j.state] }} ·
+        >{{ j.kind === "preview" ? "Preview" : "Upscale" }} · {{ states[j.state] }} ·
         {{ j.prompt }}</small
       >
       <div v-if="j.kind === 'preview' && j.state === 'done'" class="pair">
@@ -139,7 +139,7 @@ async function register(e: Event) {
           :disabled="!!progress"
           @click="send('ai/jobs/' + j.id + '/upscale', { asset: id })"
         >
-          <img :src="art(id)" alt="候选图" />生成高清
+          <img :src="art(id)" alt="Candidate" />Upscale HD
         </button>
       </div>
       <button
@@ -147,7 +147,7 @@ async function register(e: Event) {
         :disabled="!!progress"
         @click="send('ai/jobs/' + j.id + '/retry', {})"
       >
-        重试
+        Retry
       </button>
     </div>
   </details>
@@ -157,46 +157,46 @@ async function register(e: Event) {
     <div class="row">
       <button
         :disabled="a.license?.remix === false && a.user !== user"
-        :aria-label="'插入 ' + a.author + ' 的素材'"
+        :aria-label="'Insert asset by ' + a.author"
         @click="emit('add', a.id)"
       >
-        <img :src="proxy(a.id)" loading="lazy" alt="" />＋ 插入
+        <img :src="proxy(a.id)" loading="lazy" alt="" />+ Insert
       </button>
       <div>
         <b>{{ a.author }}</b><small v-if="a.license"
-          >{{ a.license.commercial ? "可商用" : "仅非商用" }} ·
-          {{ a.license.remix ? "可改编" : "禁改编" }}</small
+          >{{ a.license.commercial ? "Commercial" : "Non-commercial" }} ·
+          {{ a.license.remix ? "Remixable" : "No remix" }}</small
         >
         <button
           v-else-if="a.user === user"
           @click="rights = rights === a.id ? '' : a.id"
         >
-          登记许可</button
-        ><small v-else>待作者授权</small>
+          Register License</button
+        ><small v-else>Awaiting author license</small>
       </div>
     </div>
     <form v-if="rights === a.id && !a.license" @submit.prevent="register">
       <label
-        >来源及授权依据<input
+        >Source &amp; License Proof<input
           name="proof"
           required
           maxlength="300"
-          placeholder="原创或授权凭证编号"
+          placeholder="Original work or license proof ID"
       /></label>
       <label
-        >地区（* 为全部）<input name="region" value="*" required maxlength="64"
+        >Region (* for all)<input name="region" value="*" required maxlength="64"
       /></label>
-      <label>截止日期（可选）<input name="expires" type="date" /></label>
+      <label>Expiration (optional)<input name="expires" type="date" /></label>
       <label class="check"
-        ><input name="commercial" type="checkbox" />允许商用</label
+        ><input name="commercial" type="checkbox" />Allow commercial use</label
       >
       <label class="check"
-        ><input name="remix" type="checkbox" />允许改编</label
+        ><input name="remix" type="checkbox" />Allow remixing</label
       >
-      <button :disabled="!!progress">确认授权</button>
+      <button :disabled="!!progress">Confirm License</button>
     </form>
   </div>
-  <button v-if="data.next_assets" @click="emit('more')">加载更多素材</button>
+  <button v-if="data.next_assets" @click="emit('more')">Load more assets</button>
 </template>
 <style scoped>
 img {

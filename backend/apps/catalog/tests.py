@@ -29,9 +29,9 @@ class Pilot(StudioSetup):
         self.pub = Publisher.objects.create(
             user=self.a,
             project=self.project,
-            name="设计师",
+            name="Designer",
             platform="huawei",
-            proof="核验",
+            proof="Verified",
         )
 
     def candidate(self, version="1", apple=False):
@@ -49,7 +49,7 @@ class Pilot(StudioSetup):
                         "platform": "apple",
                         "revision": rev,
                         "artifact": self.upload("apple", archive("apple")),
-                        "name": "潮汐",
+                        "name": "Tides",
                         "version": version,
                         "base": "Photos",
                         "dependencies": "none",
@@ -75,8 +75,8 @@ class Pilot(StudioSetup):
                 {
                     "revision": rev,
                     "price_minor": 0,
-                    "currency": "CNY",
-                    "publisher": "设计师",
+                    "currency": "USD",
+                    "publisher": "Designer",
                     "region": "CN",
                 },
             )
@@ -87,18 +87,18 @@ class Pilot(StudioSetup):
             job = self.check(r, rev)
         terms = {
             "job": job["id"],
-            "differences": "一致",
+            "differences": "Matches",
             "shares": {
                 uid(self.a): 0 if apple else 6000,
                 uid(self.b): 0 if apple else 4000,
             },
             "fee_bps": 0 if apple else 2000,
-            "agreement": "协议",
+            "agreement": "Agreement",
         }
         snap = self.post(self.a, r + "/snapshots", terms)
         for u in [self.a, self.b]:
             self.post(u, "snapshots/" + snap["id"] + "/approve", snap)
-        payload = {"snapshot": snap["id"], "external_id": "HW001", "evidence": "回执"}
+        payload = {"snapshot": snap["id"], "external_id": "HW001", "evidence": "Receipt"}
         self.post(self.b, r + "/submit", payload, 404)
         sub = self.post(self.a, r + "/submit", payload)
         self.assertEqual(sub, self.post(self.a, r + "/submit", payload))
@@ -108,7 +108,7 @@ class Pilot(StudioSetup):
         self.post(
             by or self.c,
             "submissions/" + uid(sub) + "/verify",
-            {"accept": accept, "reason": "已核对", "channel_start": now().isoformat()},
+            {"accept": accept, "reason": "Verified", "channel_start": now().isoformat()},
             status,
         )
         sub.refresh_from_db()
@@ -117,7 +117,7 @@ class Pilot(StudioSetup):
         self.post(
             self.a,
             "listings/" + uid(sub.listing) + "/withdraw",
-            {"submission": uid(sub), "reason": "撤回"},
+            {"submission": uid(sub), "reason": "Withdrawn"},
         )
 
 
@@ -137,7 +137,7 @@ class Publishing(Pilot, TestCase):
         response = self.client.get(self.path, params)
         self.assertEqual(response.json()["action"], "SEARCH_HUAWEI")
         self.assertNotContains(response, "artifact")
-        self.assertNotContains(response, "回执")
+        self.assertNotContains(response, "Receipt")
         self.assertEqual(
             self.client.get(self.path, dict(params, region="US")).json()["reason_code"],
             "UNTESTED",
@@ -198,9 +198,9 @@ class Publishing(Pilot, TestCase):
         self.assertEqual(old.end, new.start)
         raw = HEADER + f"\nA,HW001,CN,{sale.isoformat()},1001\nB,HW001,CN,,77"
         args = {
-            "publisher": "设计师",
+            "publisher": "Designer",
             "period": period_of(sale),
-            "currency": "CNY",
+            "currency": "USD",
             "simulation": True,
             "csv": raw,
         }
@@ -215,7 +215,7 @@ class Publishing(Pilot, TestCase):
             "file_hash": batch["file_hash"],
             "digest": batch["digest"],
             "snapshot": row["snapshot"],
-            "reason": "原件核对",
+            "reason": "Verified original",
             "accept": True,
         }
         self.post(self.a, url, data, 403)
@@ -232,7 +232,7 @@ class Publishing(Pilot, TestCase):
             self.post(self.a, "imports", dict(args, csv=raw.replace("1001", "999")))[
                 "lines"
             ][0]["status"],
-            "同一来源数据不一致",
+            "Conflicting data for source",
         )
         self.assertEqual(
             self.post(self.a, "imports", dict(args, simulation=False))["posted"], 0
@@ -254,9 +254,9 @@ class Publishing(Pilot, TestCase):
         sale = now()
         row = f",HW001,CN,{sale.isoformat()},"
         args = {
-            "publisher": "设计师",
+            "publisher": "Designer",
             "period": period_of(sale),
-            "currency": "CNY",
+            "currency": "USD",
             "simulation": True,
             "csv": HEADER + "\nA" + row + "100\nA" + row + "101\n" + row + "99",
         }
@@ -268,7 +268,7 @@ class Publishing(Pilot, TestCase):
             "file_hash": batch["file_hash"],
             "digest": batch["digest"],
             "snapshot": uid(sub.snapshot),
-            "reason": "人工比对",
+            "reason": "Manual check",
             "accept": True,
         }
         self.post(self.c, url, data, 409)

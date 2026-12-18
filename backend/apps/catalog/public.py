@@ -203,5 +203,5 @@ def observe(request, slug):
             success=data["event"] == "success"
         )
     if not changed:
-        raise s.ValidationError("请重新选择设备")
+        raise s.ValidationError("Please select your device again")
     return Response({"ok": True})

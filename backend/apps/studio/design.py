@@ -67,26 +67,26 @@ def validate_design(variant, cff):
         not SCHEMA.is_valid(cff)
         or cff["target"] != GEOMETRY[variant.platform]["target"]
     ):
-        raise ValidationError("CFF 结构、设备或版本不匹配")
+        raise ValidationError("CFF schema, target device, or profile version mismatch")
     layers = cff["layers"]
     if len({l["id"] for l in layers}) != len(layers):
-        raise ValidationError("图层标识重复")
+        raise ValidationError("Duplicate layer ID")
     text = [l for l in layers if l["type"] != "image"]
     if variant.platform == "apple" and (
         text != [GEOMETRY["appleClock"]] or layers[-1] != text[0]
     ):
-        raise ValidationError("Apple 系统时间只读，必须位于顶层")
+        raise ValidationError("Apple system clock is read-only and must be on the top layer")
     assets = {}
     for layer in layers:
         if layer["type"] == "image":
             if {"color", "font", "format"} & layer.keys():
-                raise ValidationError("图片不能绑定文字属性")
+                raise ValidationError("Image layers cannot have text properties")
             x, y, w, h = layer["crop"]
             if min(w, h) < 0.01 or x + w > 1.000001 or y + h > 1.000001:
-                raise ValidationError("裁切范围超出原图")
+                raise ValidationError("Crop bounds exceed source image")
             assets[layer["id"]] = layer["asset"]
         elif {"asset", "crop", "fit"} & layer.keys() or layer.get("size", 0.1) > 0.4:
-            raise ValidationError("文字属性不支持")
+            raise ValidationError("Unsupported text layer properties")
     items = {
         uid(a): a
         for a in artwork(variant.project)
@@ -94,7 +94,7 @@ def validate_design(variant, cff):
         .filter(public_id__in=assets.values())
     }
     if set(assets.values()) - items.keys():
-        raise ValidationError("素材不可用或不属于此项目")
+        raise ValidationError("Asset unavailable or does not belong to this project")
     return {layer: items[key] for layer, key in assets.items()}
 
 
@@ -161,22 +161,22 @@ def check_usage(variant, cff, assets, user, base, source=None):
         asset = assets[layer["id"]]
         license = getattr(asset, "license", None)
         if license and license.expires and license.expires <= now():
-            raise ValidationError("素材许可已过期，请移除或替换")
+            raise ValidationError("Asset license expired; please remove or replace it")
         if not license or license.remix:
             continue
         unchanged = (
             original.get(layer["id"]) == layer or sourced.get(layer["id"]) == layer
         )
         if not unchanged and user.pk != asset.author_id:
-            raise ValidationError("素材未获改编许可，不能插入或修改")
+            raise ValidationError("Asset is not licensed for remixing and cannot be inserted or modified")
         if transformed(layer):
-            raise ValidationError("禁止改编的素材不能裁切、缩放或移位")
+            raise ValidationError("Non-remixable assets cannot be cropped, scaled, or moved")
         if (
             source and source.variant_id != variant.pk and not unchanged
         ) or Reference.objects.filter(asset=asset).exclude(
             revision__variant=variant
         ).exists():
-            raise ValidationError("跨平台复用需要改编许可")
+            raise ValidationError("Cross-platform reuse requires a remix license")
 
 
 def forbidden_remix(revision):

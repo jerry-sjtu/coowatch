@@ -18,7 +18,7 @@ class Member(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     role = models.CharField(
-        max_length=12, choices=[("owner", "主理人"), ("creator", "搭档")]
+        max_length=12, choices=[("owner", "Owner"), ("creator", "Collaborator")]
     )
 
     class Meta:

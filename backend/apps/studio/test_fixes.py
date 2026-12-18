@@ -17,9 +17,9 @@ class GuardTests(StudioSetup, TestCase):
             package + "/preflight",
             {
                 "revision": rev,
-                "publisher": "设计师",
+                "publisher": "Designer",
                 "region": "CN",
-                "currency": "CNY",
+                "currency": "USD",
                 "price_minor": 100,
             },
             status,
@@ -30,7 +30,7 @@ class GuardTests(StudioSetup, TestCase):
         self.post(
             self.a,
             self.base + "/assets/" + aid + "/license",
-            {"region": "*", "commercial": True, "remix": remix, "proof": "原创"},
+            {"region": "*", "commercial": True, "remix": remix, "proof": "Original"},
         )
         d = self.studio(self.a)["draft"]
         d["cff"]["layers"].insert(
@@ -136,11 +136,11 @@ class GuardTests(StudioSetup, TestCase):
         stale = self.upload("huawei", read_asset(Asset.objects.get(kind="huawei")))
         body = {
             "project": self.p,
-            "name": "潮汐",
+            "name": "Tides",
             "platform": "huawei",
             "version": "2",
             "artifact": stale,
-            "publisher": "设计师",
+            "publisher": "Designer",
             "region": "CN",
         }
         self.post(self.a, "releases", body, 409)
@@ -267,7 +267,7 @@ class GuardTests(StudioSetup, TestCase):
         self.post(
             self.b,
             self.base + "/assets/" + aid + "/license",
-            {"region": "*", "commercial": True, "remix": False, "proof": "原创"},
+            {"region": "*", "commercial": True, "remix": False, "proof": "Original"},
         )
         layer = {
             "id": "collab-bg",

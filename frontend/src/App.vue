@@ -39,7 +39,7 @@ async function join() {
   }
 }
 async function createProject() {
-  const name = prompt("请输入新表盘名称");
+  const name = prompt("Enter a name for the new watch face");
   if (!name?.trim()) return;
   try {
     const result = await api<{ id: string }>("projects", { name });
@@ -54,26 +54,26 @@ const project = ref<Project>();
 const workspace = ref<Workspace>();
 const platform = ref<Platform>("huawei");
 const platforms: Platform[] = ["huawei", "apple"];
-const names = { huawei: "华为手表", apple: "Apple Watch" };
+const names = { huawei: "Huawei Watch", apple: "Apple Watch" };
 const accounts: Record<string, string> = {
   google: "Google",
   apple: "Apple ID",
   github: "GitHub",
 };
 const messages: Record<string, string> = {
-  invite: "该身份尚未获邀，请联系内测负责人。",
-  cancel: "授权已取消。",
-  denied: "授权未完成，请检查身份后重试。",
-  bind: "新身份已绑定。",
-  reauth: "请在验证已有身份后 5 分钟内完成操作。",
+  invite: "This account has not been invited; please contact the pilot coordinator.",
+  cancel: "Authorization canceled.",
+  denied: "Authorization failed; verify your identity and try again.",
+  bind: "New identity linked.",
+  reauth: "Complete this action within 5 minutes of verifying your existing identity.",
 };
 const status: Record<string, string> = {
-  pass: "通过",
-  fail: "未通过",
-  blocked: "受阻",
-  submitted: "已提交",
-  accepted: "已通过",
-  rejected: "已驳回",
+  pass: "Passed",
+  fail: "Failed",
+  blocked: "Blocked",
+  submitted: "Submitted",
+  accepted: "Approved",
+  rejected: "Rejected",
 };
 const auth = new URLSearchParams(location.search).get("auth") || "";
 const settings = ref(["reauth", "bind"].includes(auth));
@@ -89,7 +89,7 @@ const enabled = computed(() =>
 );
 const form = ref<{ mode: "test" | "trial" | "register"; release?: Release }>();
 const format = (value: string) =>
-  new Date(value).toLocaleString("zh-CN", {
+  new Date(value).toLocaleString("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -156,7 +156,7 @@ async function init() {
         headers: { "X-CSRFToken": session.value.csrf },
         body: new URLSearchParams({ token: preview }),
       });
-      if (!response.ok) throw new Error("预览已失效或被撤回");
+      if (!response.ok) throw new Error("Preview expired or revoked");
       const blob = await response.blob();
       if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
       previewUrl.value = URL.createObjectURL(blob);
@@ -219,7 +219,7 @@ onUnmounted(() => {
           desk = !desk;
         "
       >
-        {{ desk ? "工作室" : "发行与收益" }}
+        {{ desk ? "Studio" : "Publishing & Payouts" }}
       </button>
       <button
         class="plain"
@@ -229,55 +229,55 @@ onUnmounted(() => {
         "
       >
         {{
-          settings ? "返回工作室" : session.user.name + " · 账号"
-        }}</button><button @click="signout">退出</button>
+          settings ? "Back to Studio" : session.user.name + " · Account"
+        }}</button><button @click="signout">Sign out</button>
     </nav>
-    <small v-else>创作者内测</small>
+    <small v-else>Creator Pilot</small>
   </header>
   <main :class="{ workspace: session?.user }">
     <section v-if="preview" class="panel" style="text-align: center">
-      <h2>只读预览</h2>
+      <h2>Read-only Preview</h2>
       <img
         v-if="previewUrl"
         :src="previewUrl"
         style="max-width: 100%"
-        alt="表盘预览"
+        alt="Watch face preview"
       />
       <p v-if="error">{{ error }}</p>
-      <a href="/">前往工作室</a>
+      <a href="/">Go to Studio</a>
     </section>
     <template v-else>
       <div class="panel" v-if="invite">
         <p>
           {{
             session?.user
-              ? "已收到项目邀请，请确认加入。"
-              : "请先用受邀账号登录，再确认加入。"
+              ? "You received a project invitation. Please confirm to join."
+              : "Sign in with the invited account first, then confirm to join."
           }}
         </p>
         <button v-if="session?.user" class="primary" @click="join">
-          接受邀请</button
-        ><button @click="clearInvite">忽略</button>
+          Accept Invite</button
+        ><button @click="clearInvite">Dismiss</button>
       </div>
       <p v-if="error" role="alert">
-        {{ error }} <button @click="init">重试</button>
+        {{ error }} <button @click="init">Retry</button>
       </p>
       <p v-if="notice" class="notice" role="status">
-        {{ notice }} <button class="plain" @click="notice = ''">关闭</button>
+        {{ notice }} <button class="plain" @click="notice = ''">Close</button>
       </p>
-      <p v-if="!session && !error">正在打开工作室…</p>
+      <p v-if="!session && !error">Opening studio…</p>
       <section v-else-if="session && !session.user" class="login">
         <div class="art">
           <div class="orbit"></div>
           <Dial round />
           <div class="caption">
-            <strong>潮汐</strong><span>TIDES &nbsp; / &nbsp; 01</span>
+            <strong>Tides</strong><span>TIDES &nbsp; / &nbsp; 01</span>
           </div>
         </div>
         <div class="signin">
           <div class="eyebrow">CREATOR STUDIO</div>
-          <h1>登录表盘工作室</h1>
-          <p>与搭档一起管理表盘版本，记录真机实测。</p>
+          <h1>Sign in to Watch Face Studio</h1>
+          <p>Manage watch face versions with collaborators and log real-device tests.</p>
           <form
             v-for="(name, p) in accounts"
             :key="p"
@@ -325,26 +325,26 @@ onUnmounted(() => {
                   d="M12 1a11 11 0 0 0-3.5 21.4c.5.1.7-.2.7-.5v-2c-3.1.7-3.8-1.3-3.8-1.3-.5-1.3-1.3-1.6-1.3-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.6 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.5-.3-5.1-1.2-5.1-5.5 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 .9-.3 3.1 1.1a10.9 10.9 0 0 1 5.8 0C17 5 18 5.3 18 5.3c.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.6 5.2-5.1 5.5.4.4.8 1.1.8 2.2v2.9c0 .3.2.6.7.5A11 11 0 0 0 12 1Z"
                 />
               </svg>
-              使用 {{ name }} 登录
+              Continue with {{ name }}
             </button>
           </form>
           <small>{{
             session.providers.length
-              ? "请使用已获邀的账号。"
-              : "登录服务尚未配置，请联系管理员。"
+              ? "Use an invited account."
+              : "Sign-in providers are not configured; contact an administrator."
           }}</small>
         </div>
       </section>
       <Desk v-else-if="session?.user && desk" />
       <section v-else-if="session?.user && settings" class="panel account">
-        <h2>登录身份</h2>
+        <h2>Sign-in Identities</h2>
         <label
-          >我的 Coowatch ID · 供主理人邀请<input
+          >My Coowatch ID · Share with project owner for invites<input
             :value="session.user.id"
             readonly
             @focus="($event.target as HTMLInputElement).select()"
         /></label>
-        <p>绑定或解绑前，请先验证已有身份。解绑后需要重新登录。</p>
+        <p>Verify an existing identity before linking or unlinking. Unlinking requires signing in again.</p>
         <div class="row" v-for="(name, p) in accounts" :key="p">
           <strong>{{ name }}</strong>
           <nav>
@@ -373,21 +373,21 @@ onUnmounted(() => {
               >
                 {{
                   action === "reauth"
-                    ? "验证身份"
+                    ? "Verify"
                     : action === "bind"
-                      ? "绑定"
-                      : "解绑"
+                      ? "Link"
+                      : "Unlink"
                 }}
               </button>
             </form>
           </nav>
         </div>
-        <a v-if="session.user.staff" href="/admin/">管理后台</a>
+        <a v-if="session.user.staff" href="/admin/">Admin Console</a>
       </section>
       <template v-else-if="session?.user">
         <section v-if="!project" class="panel">
-          <p>从一款主题模板开始，或用邀请链接加入搭档的项目。</p>
-          <button class="primary" @click="createProject">新建表盘</button>
+          <p>Start from a theme template, or join a collaborator's project via an invite link.</p>
+          <button class="primary" @click="createProject">New Watch Face</button>
         </section>
         <template v-else>
           <div class="row heading">
@@ -399,7 +399,7 @@ onUnmounted(() => {
               v-if="session.user.projects.length > 1"
               v-model="project"
               @change="reload()"
-              aria-label="项目"
+              aria-label="Project"
             >
               <option
                 v-for="pr in session.user.projects"
@@ -409,10 +409,10 @@ onUnmounted(() => {
                 {{ pr.name }}
               </option>
             </select>
-            <button @click="createProject">＋ 新建表盘</button
+            <button @click="createProject">+ New Watch Face</button
             ><small
-              >{{ project.role === "owner" ? "主理人" : "搭档" }} ·
-              私有项目</small
+              >{{ project.role === "owner" ? "Owner" : "Collaborator" }} ·
+              Private Project</small
             >
           </div>
           <nav class="tabs">
@@ -441,30 +441,30 @@ onUnmounted(() => {
           <section class="studio" v-if="workspace && (!editing || !enabled)">
             <div class="art">
               <Dial :round="platform === 'huawei'" />
-              <div class="caption">设计示意 · 非实测</div>
+              <div class="caption">Design Preview · Not Tested</div>
             </div>
             <div>
               <div class="row">
-                <h2>终包与实测</h2>
+                <h2>Packages &amp; Tests</h2>
                 <button v-if="enabled" @click="editing = true">
-                  返回编辑器
+                  Back to Editor
                 </button>
                 <button
                   class="primary"
                   :disabled="!enabled"
                   @click="form = { mode: 'register' }"
                 >
-                  ＋ 登记终包
+                  + Register Package
                 </button>
               </div>
-              <p v-if="!enabled">该平台试点已暂停，仅保留历史记录。</p>
+              <p v-if="!enabled">Pilot for this platform is paused; historical records remain read-only.</p>
               <div v-if="!releases.length" class="panel empty">
-                <h3>尚未登记终包</h3>
+                <h3>No packages registered yet</h3>
                 <p>
                   {{
                     platform === "apple"
-                      ? "上传 .watchface，再用 iPhone Safari 验证添加流程。"
-                      : "上传 .hwt，再记录手表显示效果和渠道试提交结果。"
+                      ? "Upload a .watchface file, then verify the installation flow in iPhone Safari."
+                      : "Upload a .hwt file, then log real-device display results and channel trial submissions."
                   }}
                 </p>
               </div>
@@ -476,12 +476,12 @@ onUnmounted(() => {
                 <p>
                   {{
                     r.platform === "apple"
-                      ? "底版 " + r.base + " · 依赖 " + r.dependencies
+                      ? "Base " + r.base + " · Dependencies " + r.dependencies
                       : r.publisher + " · " + r.region
                   }}
                 </p>
                 <small>{{
-                  r.seq ? "绑定主线 v" + r.seq : "未绑定设计，仅作记录"
+                  r.seq ? "Bound to mainline v" + r.seq : "Unbound to design; record only"
                 }}</small>
                 <code>SHA-256 &nbsp; {{ r.digest }}</code>
                 <nav v-if="enabled" class="actions">
@@ -489,26 +489,26 @@ onUnmounted(() => {
                     v-if="project.role === 'owner'"
                     :href="file(r.artifact, r.platform === 'apple')"
                     >{{
-                      r.platform === "apple" ? "打开 .watchface" : "下载 .hwt"
+                      r.platform === "apple" ? "Open .watchface" : "Download .hwt"
                     }}</a
                   >
                   <button @click="form = { mode: 'test', release: r }">
-                    记录实测
+                    Log Device Test
                   </button>
                   <button
                     v-if="r.platform === 'huawei' && project.role === 'owner'"
                     @click="form = { mode: 'trial', release: r }"
                   >
-                    登记试提交
+                    Log Trial Submission
                   </button>
                 </nav>
-                <p v-if="!r.tests.length">等待真机实测</p>
+                <p v-if="!r.tests.length">Awaiting device test</p>
                 <button
                   v-if="r.next_tests"
                   :disabled="paging"
                   @click="older(r, 'tests')"
                 >
-                  更早的实测
+                  Older tests
                 </button>
                 <details v-for="t in r.tests" :key="t.id">
                   <summary>
@@ -517,25 +517,25 @@ onUnmounted(() => {
                   </summary>
                   <p>{{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}</p>
                   <p>{{ t.notes }}</p>
-                  <a :href="file(t.photo)" target="_blank">查看实拍 ↗</a>
+                  <a :href="file(t.photo)" target="_blank">View Photo ↗</a>
                 </details>
                 <button
                   v-if="r.next_trials"
                   :disabled="paging"
                   @click="older(r, 'trials')"
                 >
-                  更早的试提交
+                  Older trial submissions
                 </button>
                 <details v-for="t in r.trials" :key="t.id">
                   <summary>
-                    华为试提交 · {{ status[t.status] }} ·
+                    Huawei Trial · {{ status[t.status] }} ·
                     {{ format(t.created) }}
                   </summary>
                   <p>
                     {{ t.author }} · {{ t.reference }} · {{ t.qualification }}
                   </p>
-                  <p>报表取样 · {{ t.report_sample }}</p>
-                  <a :href="file(t.evidence)" target="_blank">查看凭证 ↗</a>
+                  <p>Report sample · {{ t.report_sample }}</p>
+                  <a :href="file(t.evidence)" target="_blank">View Proof ↗</a>
                 </details>
               </article>
               <button
@@ -543,7 +543,7 @@ onUnmounted(() => {
                 :disabled="paging"
                 @click="older()"
               >
-                更早的终包
+                Older packages
               </button>
             </div>
             <EntryForm

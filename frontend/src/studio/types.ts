@@ -130,14 +130,14 @@ export const proxy = (id: string) => "/api/v1/assets/" + id + "/proxy";
 export const art = (id: string) => "/api/v1/assets/" + id + "/file";
 export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 export const themes: Record<string, string> = {
-  tide: "潮汐",
-  dusk: "暮色",
-  jade: "松石",
-  ember: "余晖",
-  ink: "墨夜",
+  tide: "Tide",
+  dusk: "Dusk",
+  jade: "Jade",
+  ember: "Ember",
+  ink: "Ink",
 };
 export const layerName = (l: Layer) =>
-  ({ time: "时间", date: "日期", image: "背景图" })[l.type];
+  ({ time: "Time", date: "Date", image: "Background" })[l.type];
 export async function waitJob(job: Job) {
   for (let i = 0; i < 40 && ["queued", "running"].includes(job.state); i++) {
     await new Promise((r) => setTimeout(r, Math.min(2000 + 1000 * i, 10000)));

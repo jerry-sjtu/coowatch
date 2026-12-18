@@ -240,7 +240,7 @@ def export(request, id):
     owner(member)
     allowed(r.variant.platform)
     if not shareable(r):
-        raise Conflict("请核对素材展示及改编许可")
+        raise Conflict("Please verify asset display and remix permissions")
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w") as z:
         entries = []
@@ -251,7 +251,7 @@ def export(request, id):
                 or (a.license.expires and a.license.expires <= now())
                 or (r.variant.platform == "huawei" and not a.license.commercial)
             ):
-                raise Conflict("请先核对素材许可 " + uid(a))
+                raise Conflict("Verify asset license first: " + uid(a))
             entries.append(asset_data(a) | {"layer": ref.layer})
             name = uid(a) + ".png"
             if name not in z.namelist():

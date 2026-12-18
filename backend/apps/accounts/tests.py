@@ -97,7 +97,7 @@ class BindAdmissionTests(TestCase):
 
     def test_failed_bind_duplicate_provider_leaves_no_orphan_admission(self):
         Admission.objects.create(
-            provider="github", uid="123", display_name="林", initial_role="owner"
+            provider="github", uid="123", display_name="Lin", initial_role="owner"
         )
         self.assertEqual(self._oauth("github", "123", "login").url, "/")
         self.assertEqual(self._oauth("github", "123", "reauth").url, "/?auth=reauth")
@@ -114,9 +114,9 @@ class BindAdmissionTests(TestCase):
 
     def test_failed_bind_identity_owned_by_other_user_leaves_no_orphan_admission(self):
         Admission.objects.create(
-            provider="github", uid="123", display_name="林", initial_role="owner"
+            provider="github", uid="123", display_name="Lin", initial_role="owner"
         )
-        other = User.objects.create_user(username="other", first_name="他")
+        other = User.objects.create_user(username="other", first_name="Other")
         SocialAccount.objects.create(user=other, provider="google", uid="taken-uid")
 
         self.assertEqual(self._oauth("github", "123", "login").url, "/")

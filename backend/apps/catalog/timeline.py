@@ -26,13 +26,13 @@ class ChannelTime(s.DateTimeField):
         except (ValueError, OverflowError):
             date = None
         if not date or is_naive(date) or date > now():
-            raise s.ValidationError("请填写已发生且带时区的渠道时间")
+            raise s.ValidationError("Please provide a past channel timestamp with timezone")
         return super().to_internal_value(value)
 
 
 def check_interval(sub, start, end):
     if not start or (end and end <= start):
-        raise Conflict("请核对渠道生效与结束时间")
+        raise Conflict("Please verify channel start and end timestamps")
     others = Submission.objects.filter(
         publisher__platform="huawei",
         publisher__name=sub.publisher.name,
@@ -43,32 +43,32 @@ def check_interval(sub, start, end):
     if end:
         others = others.filter(channel_start__lt=end)
     if others.filter(Q(channel_end__isnull=True) | Q(channel_end__gt=start)).exists():
-        raise Conflict("渠道生效区间重叠，请核对历史记录")
+        raise Conflict("Channel active period overlaps with an existing record")
     posted = sub.posting_set.filter(line__batch__simulation=False)
     if posted.filter(line__sold_at__lt=start).exists() or (
         end and posted.filter(line__sold_at__gte=end).exists()
     ):
-        raise Conflict("此区间将改变已入账销售的归属，请先核对原账")
+        raise Conflict("This interval would alter attribution for already posted sales; review the ledger first")
 
 
 def activate(sub, listing, data):
     """Caller must hold Project -> Variant -> sorted PublisherLock(s)."""
     start = data.get("channel_start")
     if not start:
-        raise s.ValidationError("华为上线须提供渠道实际生效时间")
+        raise s.ValidationError("Channel start time is required for Huawei releases")
     old = listing.live
     if old:
         if not old.channel_start:
-            raise Conflict("请先补录原版本的渠道时间")
+            raise Conflict("Please backfill the channel period for the previous release first")
         end = data.get("previous_end")
         if not end and (
             old.external_id != sub.external_id
             or old.publisher.name != sub.publisher.name
         ):
-            raise s.ValidationError("渠道作品或主体变化，须提供旧版实际结束时间")
+            raise s.ValidationError("Channel item ID or publisher changed; provide the previous release end time")
         end = end or start
         if end > start:
-            raise Conflict("原版本结束时间晚于新版本生效时间")
+            raise Conflict("Previous release end time is later than the new release start time")
         check_interval(old, old.channel_start, end)
         old.channel_end = end
         old.save(update_fields=["channel_end"])
@@ -117,9 +117,9 @@ def confirm(request, id):
         or (sub.channel_start and start != sub.channel_start)
         or (sub.state == "live" and sub.channel_start)
     ):
-        raise Conflict("已核验的时间不可覆盖")
+        raise Conflict("Verified timestamps cannot be overwritten")
     if (sub.state == "live") != (end is None):
-        raise Conflict("历史版本须填写渠道结束时间，在线版请先撤回")
+        raise Conflict("Historical releases require a channel end time; withdraw live releases first")
     check_interval(sub, start, end)
     sub.channel_start = start
     sub.channel_end = end

@@ -17,7 +17,7 @@ from .models import Comment, Draft, Proposal, Reference, Revision, Snapshot, Var
 class Stale(APIException):
     status_code = 412
     default_code = "stale_draft"
-    default_detail = "草稿已在另一窗口更新，请先比较并恢复本地修改"
+    default_detail = "Draft was updated in another window; compare and restore local changes first"
 
 
 def lock_variant(request, item):
@@ -143,11 +143,11 @@ def commit(request, id, propose=False):
     def create():
         check_tag(request, draft)
         if not propose and draft.base_id != variant.head_id:
-            raise Conflict("主线已变化，请将草稿提交为修改稿", code="head_changed")
+            raise Conflict("Mainline changed; submit your draft as a proposal instead", code="head_changed")
         if propose and not variant.head_id:
-            raise Conflict("请先由主理人保存首版")
+            raise Conflict("Owner must save the initial version first")
         if draft.base and draft.base.cff == draft.cff:
-            raise Conflict("草稿与起始版本相同")
+            raise Conflict("Draft is identical to the base version")
         item = revision(
             variant,
             request.user,
@@ -188,7 +188,7 @@ def decide(request, id, reject=False):
     proposal = Proposal.objects.select_for_update().get(pk=proposal.pk)
     if reject:
         if proposal.state == "merged":
-            raise Conflict("修改稿已采纳")
+            raise Conflict("Proposal has already been merged")
         proposal.state = "rejected"
         proposal.save()
         audit(request, "proposal.reject", uid(proposal))
@@ -201,7 +201,7 @@ def decide(request, id, reject=False):
         return Response(
             {
                 "code": "HEAD_CHANGED",
-                "message": "主线已变化或存在冲突，请重新比较",
+                "message": "Mainline changed or conflicts exist; please compare again",
                 "request_id": request.request_id,
                 "details": {
                     "current_head": uid(variant.head),
@@ -213,11 +213,11 @@ def decide(request, id, reject=False):
 
     def create():
         if proposal.state != "open":
-            raise Conflict("修改稿已处理")
+            raise Conflict("Proposal has already been handled")
         if merged == variant.head.cff:
-            raise Conflict("未保留修改，请退回或重新选择")
+            raise Conflict("No changes kept; reject or choose again")
         if proposal.revision.comment_set.filter(blocking=True, resolved=False).exists():
-            raise Conflict("请先解决修改稿上的阻断评论")
+            raise Conflict("Resolve blocking comments on the proposal first")
         item = revision(
             variant,
             request.user,
@@ -225,7 +225,7 @@ def decide(request, id, reject=False):
             variant.head,
             main=True,
             source=proposal.revision,
-            note="采纳 · " + proposal.revision.note[:290],
+            note="Merged · " + proposal.revision.note[:290],
         )
         proposal.state = "merged"
         proposal.decision = item
@@ -245,7 +245,7 @@ def rollback(request, id):
 
     def create():
         if data["expected_head"] != variant.head.public_id:
-            raise Conflict("主线已变化", code="head_changed")
+            raise Conflict("Mainline changed", code="head_changed")
         return revision(
             variant,
             request.user,
@@ -253,7 +253,7 @@ def rollback(request, id):
             variant.head,
             main=True,
             source=target,
-            note=f"回滚至 v{target.seq}",
+            note=f"Rolled back to v{target.seq}",
         )
 
     return Response({"id": uid(write_once(request, Revision, create))})
@@ -275,7 +275,7 @@ def comment(request, id):
     _, variant = lock_variant(request, item.variant)
     data = validate(Feedback, request)
     if data["layer"] not in {l["id"] for l in item.cff["layers"]} | {"$canvas"}:
-        raise s.ValidationError("图层不存在")
+        raise s.ValidationError("Layer does not exist")
 
     def create():
         if data["blocking"] and item.main:

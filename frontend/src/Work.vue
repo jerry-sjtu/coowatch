@@ -53,7 +53,7 @@ async function observe(event: string) {
     else if(event==="start") started.value=true;
     else reported.value=true;
   } catch {
-    if(event==="success" || event==="failure") notice.value="反馈未保存，请稍后重试。";
+    if(event==="success" || event==="failure") notice.value="Failed to save feedback; please try again.";
   }
 }
 async function load() {
@@ -78,7 +78,7 @@ async function load() {
     if(current.value) void observe("detail");
   } catch {
     work.value = undefined;
-    notice.value = "暂时无法查看此作品，请稍后刷新。";
+    notice.value = "Unable to load this watch face right now; please refresh later.";
   } finally {
     busy.value = false;
   }
@@ -91,15 +91,15 @@ async function send() {
       message: message.value,
     });
     message.value = "";
-    notice.value = "反馈已收到，谢谢。";
+    notice.value = "Feedback received. Thank you.";
   } catch {
-    notice.value = "未能发送，请稍后重试。";
+    notice.value = "Unable to send; please try again later.";
   }
 }
 onMounted(load);
 </script>
 <template>
-  <header><a class="brand" href="/">Coowatch</a><small>表盘作品</small></header>
+  <header><a class="brand" href="/">Coowatch</a><small>Watch Face</small></header>
   <main class="work">
     <article v-if="work" class="login">
       <div class="visual">
@@ -111,89 +111,88 @@ onMounted(load);
             '/cover.png?id=' +
             (current || work.profiles[0]).id
           "
-          alt="表盘模拟预览"
+          alt="Watch face simulated preview"
         /><small>{{
-          work.profiles.length ? "模拟预览 · 实际显示以手表为准" : "暂未上架"
+          work.profiles.length ? "Simulated preview · Actual display may vary on device" : "Not currently listed"
         }}</small>
       </div>
       <section class="signin">
         <span class="eyebrow">COOWATCH / COLLECTION</span>
         <h1>{{ work.name }}</h1>
         <template v-if="work.profiles.length">
-          <p>请选择与你的设备、系统和地区一致的实测组合。</p>
+          <p>Select the tested combination matching your device, OS, and region.</p>
           <select
-            aria-label="实测设备"
+            aria-label="Tested Device"
             v-model="choice"
             @change="load"
             :disabled="busy"
           >
-            <option value="">选择实测设备</option>
+            <option value="">Select tested device</option>
             <option v-for="p in work.profiles" :key="p.id" :value="p.id">
-              {{ p.platform === "apple" ? "Apple" : "华为" }} · {{ p.device }} ·
+              {{ p.platform === "apple" ? "Apple" : "Huawei" }} · {{ p.device }} ·
               {{ p.os }} {{ p.phone }} · {{ p.region }}
             </option>
           </select>
           <p v-if="work.reason_code === 'UNTESTED'">
-            实测范围有变化，请重新选择。
+            Tested device coverage changed; please select again.
           </p>
           <div v-if="current && !busy">
             <p>v{{ current.version }} · {{ current.authors.join(" / ") }}</p>
             <template v-if="work.url"
               ><p>
-                免费配置 · {{ current.base }}<br />依赖与费用说明
+                Free configuration · {{ current.base }}<br />Dependencies &amp; cost:
                 {{ current.dependencies }}
               </p>
               <a v-if="iphone" class="add" @click="observe('start')" :href="work.url"
-                >添加到 Apple Watch</a
+                >Add to Apple Watch</a
               >
               <div v-else>
                 <img
                   width="144"
                   :src="'/api/v1/' + path + '/qr.png'"
-                  alt="使用 iPhone 扫码打开此页"
+                  alt="Scan with iPhone to open this page"
                 />
-                <p>使用 iPhone 扫码，在 Safari 中打开并选择实测设备。</p>
+                <p>Scan with iPhone to open in Safari and select your tested device.</p>
               </div>
               <small
-                >请先安装所需应用，确认手表已配对。下载后按系统提示添加。</small
+                >Install any required apps first and make sure your watch is paired. Follow the system prompt after downloading.</small
               >
             </template>
             <template v-if="work.search"
-              ><h3>在华为官方表盘市场搜索「{{ work.search }}」</h3>
-              <button v-if="visit && !started" @click="observe('start')">我开始去官方市场搜索</button>
+              ><h3>Search "{{ work.search }}" in Huawei Watch Face Store</h3>
+              <button v-if="visit && !started" @click="observe('start')">I'm searching in the store</button>
               <p>
-                华为运动健康 → 设备 → 表盘市场。{{
-                  current.price_minor ? "价格以官方页面为准" : "免费"
-                }}，请核对名称与兼容性。
+                Huawei Health → Devices → Watch Faces. {{
+                  current.price_minor ? "See official store for pricing" : "Free"
+                }}; check the title and device compatibility.
               </p></template
             >
             <div v-if="started && !reported">
-              是否已成功安装？
-              <button @click="observe('success')">已安装</button>
-              <button @click="observe('failure')">未成功</button>
+              Did it install successfully?
+              <button @click="observe('success')">Installed</button>
+              <button @click="observe('failure')">Did not install</button>
             </div>
-            <small v-if="reported">已记录安装反馈，谢谢。</small>
+            <small v-if="reported">Installation feedback recorded. Thank you.</small>
           </div></template
         >
         <p v-else>
-          当前没有可用版本。华为已购用户请通过原购买渠道查询订单或联系客服。Apple
-          用户请在 iPhone 的 Watch 应用中检查已添加的表盘。
+          No available version at this time. Huawei buyers can check orders or support via the store; Apple users can check added faces in the iPhone Watch app.
         </p>
         <details>
-          <summary>没有我的设备，或安装遇到问题</summary>
+          <summary>Device not listed, or installation issue?</summary>
           <form @submit.prevent="send">
             <input
               required
               maxlength="100"
               v-model="device"
-              placeholder="设备型号及系统"
+              placeholder="Device model and OS version"
             /><textarea
               required
               maxlength="500"
               v-model="message"
-              placeholder="适配需求或问题描述，请勿填写个人信息"
+              placeholder="Device request or issue details (do not include personal info)"
             ></textarea
-            ><button>提交反馈</button>
+            ><button>Submit Feedback</button>
           </form>
         </details>
       </section>

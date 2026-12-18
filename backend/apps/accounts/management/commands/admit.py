@@ -9,7 +9,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("provider", choices=PROVIDERS)
         parser.add_argument("uid")
-        parser.add_argument("--name", default="创作者")
+        parser.add_argument("--name", default="Creator")
         parser.add_argument("--role", choices=("owner", "creator"), default="")
         parser.add_argument("--revoke", action="store_true")
 

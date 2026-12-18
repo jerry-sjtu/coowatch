@@ -23,7 +23,7 @@ from .models import License, Link, Revision
 
 def owner(member):
     if member.role != "owner":
-        raise PermissionDenied("仅主理人可执行此操作")
+        raise PermissionDenied("Only the project owner can perform this action")
 
 
 def token(link):
@@ -51,7 +51,7 @@ def link_data(item):
         "id": uid(item),
         "name": item.recipient.first_name
         if item.recipient
-        else f"预览 v{item.revision.seq}",
+        else f"Preview v{item.revision.seq}",
         "expires": item.expires,
         "active": not item.revoked and not item.accepted and now() < item.expires,
     }
@@ -83,7 +83,7 @@ class LinkForm(s.Serializer):
 
     def validate(self, data):
         if len(data) != 1:
-            raise s.ValidationError("请选择受邀账号或只读预览版本")
+            raise s.ValidationError("Specify an invited user or a read-only preview version")
         return data
 
 
@@ -104,11 +104,11 @@ def issue(request, id):
                 User, public_id=data["recipient"], is_active=True
             )
             if project.member_set.filter(user=link.recipient).exists():
-                raise Conflict("对方已是成员")
+                raise Conflict("User is already a project member")
             if not Revision.objects.filter(
                 variant__project=project, main=True
             ).exists():
-                raise Conflict("请先保存首个版本")
+                raise Conflict("Please save the first version first")
         else:
             link.revision = get_object_or_404(
                 Revision,
@@ -118,7 +118,7 @@ def issue(request, id):
             )
             allowed(link.revision.variant.platform)
             if not shareable(link.revision):
-                raise Conflict("存在未授权或已过期的素材，不能生成访客链接")
+                raise Conflict("Cannot generate guest link with unlicensed or expired assets")
         link.token_hash = sha(token(link).encode())
         link.save()
         return link
@@ -134,7 +134,7 @@ def revoke(request, id):
     owner(membership(request, item.project.public_id, True))
     item = Link.objects.select_for_update().get(pk=item.pk)
     if item.accepted:
-        raise Conflict("邀请已使用")
+        raise Conflict("Invitation has already been accepted")
     item.revoked = True
     item.save()
     audit(request, "link.revoke", uid(item))
@@ -155,7 +155,7 @@ def accept(request):
     project = Project.objects.select_for_update().get(pk=found.project_id)
     item = Link.objects.select_for_update().get(pk=found.pk)
     if item.revoked or item.expires <= now() or item.accepted:
-        raise Conflict("邀请已使用、撤回或过期")
+        raise Conflict("Invitation has already been used, revoked, or expired")
     Member.objects.get_or_create(
         project=project, user=request.user, defaults={"role": "creator"}
     )
@@ -182,7 +182,7 @@ def license_asset(request, id, asset_id):
 
     def create():
         if License.objects.filter(asset=asset).exists():
-            raise Conflict("许可已登记，请重新上传以使用新条款")
+            raise Conflict("License already registered; re-upload the asset to apply new terms")
         if not data["remix"]:
             refs = asset.reference_set.select_related("revision")
             if refs.values("revision__variant").distinct().count() > 1 or any(
@@ -191,7 +191,7 @@ def license_asset(request, id, asset_id):
                 for layer in ref.revision.cff["layers"]
                 if layer["id"] == ref.layer
             ):
-                raise Conflict("已有版本对素材做过改编，请重新上传并在使用前登记许可")
+                raise Conflict("An existing version already remixed this asset; re-upload and register license before use")
         return License.objects.create(asset=asset, author=request.user, **data)
 
     return Response({"id": uid(write_once(request, License, create))}, 201)

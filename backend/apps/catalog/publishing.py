@@ -105,13 +105,13 @@ def eligible(snapshot, publisher):
 
 def check_ready(v, snap, p):
     if v.current_id != snap.pk or snap.state != "ready" or not eligible(snap, p):
-        raise Conflict("签署、资格、许可或实测已变化")
+        raise Conflict("Sign-off, authorization, license, or test evidence has changed")
     verify(snap.inspection)
     try:
         read_asset(snap.inspection.release.artifact)
         read_asset(evidence(snap.inspection.release).photo)
     except (ValueError, FileNotFoundError):
-        raise Conflict("终包或实拍摘要不一致")
+        raise Conflict("Package or test photo digest mismatch")
 
 
 def lock(v):
@@ -160,18 +160,18 @@ def submit(request, id):
         enabled=True,
     )
     if not authorized(p) or not snap.signer_set.filter(user=request.user).exists():
-        raise PermissionDenied("须由已签署的指定发行人提交")
+        raise PermissionDenied("Must be submitted by a designated publisher who has signed off")
     prior = data.pop("relist_of", None)
     old = Submission.objects.filter(snapshot=snap).order_by("-id").first()
     if prior and (not old or (old.state == "withdrawn" and prior != old.public_id)):
-        raise Conflict("撤回记录已变化，请刷新")
+        raise Conflict("Withdrawal record has changed; please refresh")
     if old and not (old.state == "withdrawn" and prior == old.public_id):
         if (
             old.publisher != p
             or old.external_id != data["external_id"]
             or old.evidence != data["evidence"]
         ):
-            raise Conflict("此快照已提交，请重新发起签署")
+            raise Conflict("This snapshot has already been submitted; please re-initiate sign-off")
         return Response({"id": uid(old), "state": old.state})
     check_ready(v, snap, p)
     listing, _ = Listing.objects.select_for_update().get_or_create(
@@ -206,7 +206,7 @@ def decide(request, id):
         public_id=id,
     )
     if ref.publisher.user_id == request.user.pk:
-        raise PermissionDenied("请由另一位审核员核验")
+        raise PermissionDenied("Verification must be performed by another reviewer")
     v = lock(ref.listing.variant)
     if ref.publisher.platform == "huawei":
         names = {ref.publisher.name}
@@ -222,16 +222,16 @@ def decide(request, id):
     listing = Listing.objects.select_for_update().get(pk=ref.listing_id)
     sub = Submission.objects.select_for_update().get(pk=ref.pk)
     if sub.publisher.user_id == request.user.pk:
-        raise PermissionDenied("请由另一位审核员核验")
+        raise PermissionDenied("Verification must be performed by another reviewer")
     target = "live" if data["accept"] else "rejected"
     if sub.state == target:
         return Response({"state": target})
     if sub.state != "reviewing":
-        raise Conflict("审核已结束")
+        raise Conflict("Review has already completed")
     if data["accept"]:
         check_ready(v, sub.snapshot, p)
         if listing.generation != sub.generation:
-            raise Conflict("线上版本已更换或撤回")
+            raise Conflict("The live release was replaced or withdrawn")
         sub.start = now()
         if p.platform == "huawei":
             activate(sub, listing, data)
@@ -283,7 +283,7 @@ def withdraw(request, id):
     if sub.state == "withdrawn":
         return Response({"state": sub.state})
     if listing.live_id != sub.pk:
-        raise Conflict("线上版本已变化")
+        raise Conflict("The live release has changed")
     sub.end = now()
     sub.state = "withdrawn"
     sub.withdrawal = data["reason"]

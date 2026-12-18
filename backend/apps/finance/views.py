@@ -108,7 +108,7 @@ def parse(raw, period):
             raise ValueError
     except (StopIteration, ValueError, OverflowError, csv.Error):
         raise s.ValidationError(
-            f"CSV 第 {reader.line_num} 行无效，检查表头、北京时间账期、时区与整数金额（最多 500 行）"
+            f"Invalid CSV row {reader.line_num}; check header, Beijing Time (UTC+8) period, timezone, and integer amount (max 500 rows)"
         )
     return rows
 
@@ -273,25 +273,25 @@ class Reconciliation:
     def match(self, row, reference):
         batch = self.batch
         if self.hold_origin(row, reference):
-            return None, "来源已暂缓"
+            return None, "Source on hold"
         if row.sold_at and period_of(row.sold_at) != batch.period:
-            return None, "历史账期不符，请按北京时间重新导入"
+            return None, "Period mismatch; re-import using Beijing Time (UTC+8)"
         if reference:
             fields = signature(row, batch.currency)
             old = self.posted_for(row, reference)
             if (self.signatures_for(row, reference) | old) - {fields}:
-                return None, "同一来源数据不一致"
+                return None, "Conflicting data for source"
             if old:
-                return None, "重复"
+                return None, "Duplicate"
         if row.net_minor < 0 and reference:
-            return None, "待关联原销售"
+            return None, "Pending original sale link"
         if row.net_minor <= 0:
-            return None, "退款或零金额待核对"
+            return None, "Refund or zero amount needs review"
         if not row.sold_at:
-            return None, "缺少销售时间，请提供拆分依据"
+            return None, "Missing sale timestamp; provide breakdown evidence"
         group = (row.external_id, row.region)
         if group in self.unverified:
-            return None, "渠道时间待核验"
+            return None, "Channel period pending verification"
         matches = [
             sub
             for sub in self.intervals[group]
@@ -299,7 +299,7 @@ class Reconciliation:
             and (not sub.channel_end or sub.channel_end > row.sold_at)
         ]
         if len(matches) != 1:
-            return None, "无唯一生效版本"
+            return None, "No unique active release"
         sub = matches[0]
         d = document(sub.snapshot)
         if (
@@ -308,10 +308,10 @@ class Reconciliation:
             or not d["price_minor"]
             or sha(bytes(sub.snapshot.document)) != sub.snapshot.digest
         ):
-            return None, "发行人、币种或快照不符"
+            return None, "Publisher, currency, or snapshot mismatch"
         if not reference:
-            return sub, "缺少行号，人工查重后指定编号"
-        return sub, "可入账"
+            return sub, "Missing source ID; verify manually and assign one"
+        return sub, "Ready to post"
 
 
 def distribute(net, d):
@@ -324,7 +324,7 @@ def distribute(net, d):
         values[k] += 1
     values["platform"] = fee
     if sum(values.values()) != net:
-        raise Conflict("分配金额不平")
+        raise Conflict("Allocation sum mismatch")
     return values
 
 
@@ -341,18 +341,18 @@ def preview(b, user):
     for row in rows:
         total += row.net_minor
         if hasattr(row, "posting"):
-            sub, status = row.posting.submission, "已入账"
+            sub, status = row.posting.submission, "Posted"
             posted += row.net_minor
         elif row.dismissed:
-            sub, status = None, "已排除错报"
+            sub, status = None, "Dismissed misreport"
             duplicates += row.net_minor
         elif row.held:
-            sub, status = None, "已暂缓"
+            sub, status = None, "On hold"
         else:
             sub, status = context.match(row, row.source)
-            if row.source and row.source in seen and status == "可入账":
-                sub, status = None, "重复"
-            if status == "重复":
+            if row.source and row.source in seen and status == "Ready to post":
+                sub, status = None, "Duplicate"
+            if status == "Duplicate":
                 duplicates += row.net_minor
         if not row.held and not row.dismissed:
             seen.add(row.source)
@@ -404,14 +404,14 @@ class Import(s.Serializer):
 
     def validate_period(self, value):
         if value < "0002-01" or value > period_of(now()):
-            raise s.ValidationError("请填写有效且不晚于当前月的账期")
+            raise s.ValidationError("Enter a valid period no later than the current month")
         return value
 
     def to_internal_value(self, data):
         # HTML checkboxes default to false in DRF when omitted.
         if not hasattr(data, "get") or type(data.get("simulation")) is not bool:
             raise s.ValidationError(
-                {"simulation": "须明确指定模拟或正式账本（JSON 布尔值）"}
+                {"simulation": "Explicitly specify simulation or real ledger (JSON boolean)"}
             )
         return super().to_internal_value(data)
 
@@ -453,7 +453,7 @@ def imports(request):
         defaults={"author": request.user, "digest": ""},
     )
     if batch.author != request.user:
-        raise Conflict("该文件已由其他发行人导入")
+        raise Conflict("This file was already imported by another publisher")
     if new:
         items = [SourceLine(batch=batch, **values) for values in rows]
         SourceLine.objects.bulk_create(items)
@@ -489,7 +489,7 @@ class Decision(s.Serializer):
 
     def validate(self, data):
         if data["resume"] and data["accept"]:
-            raise s.ValidationError("恢复复核与入账须分开操作")
+            raise s.ValidationError("Resume review and posting must be separate actions")
         return data
 
 
@@ -498,27 +498,27 @@ class Decision(s.Serializer):
 def review(request, id):
     batch = get_object_or_404(Batch, public_id=id)
     if not reviewer(request.user) or batch.author_id == request.user.pk:
-        raise PermissionDenied("需由独立复核员确认")
+        raise PermissionDenied("Must be confirmed by an independent reviewer")
     data = validate(Decision, request)
     PublisherLock.acquire(batch.publisher)
     b = get_object_or_404(Batch.objects.select_for_update(), pk=batch.pk)
     if b.author_id == request.user.pk:
-        raise PermissionDenied("需由独立复核员确认")
+        raise PermissionDenied("Must be confirmed by an independent reviewer")
     rows = list(b.lines.order_by("number"))
     if (
         b.file_hash != data["file_hash"]
         or b.digest != data["digest"]
         or digest(b, rows) != b.digest
     ):
-        raise Conflict("报表或解析摘要不符")
+        raise Conflict("Report or parsed digest mismatch")
     row = get_object_or_404(b.lines.select_for_update(), public_id=data["line"])
     if hasattr(row, "posting"):
         return Response(preview(b, request.user))
     if row.dismissed:
-        raise Conflict("已排除的错报不可重复处理")
+        raise Conflict("Dismissed misreports cannot be processed again")
     if data["dismiss"]:
         if data["accept"] or data["resume"] or row.held or not row.source:
-            raise Conflict("仅可单独排除未暂缓的冲突来源")
+            raise Conflict("Only non-held conflicting sources can be dismissed individually")
         existing = list(
             Posting.objects.select_related("line__batch").filter(
                 period_filter(row_periods(b.period, row.sold_at), prefix="line__"),
@@ -535,21 +535,21 @@ def review(request, id):
                 signature(p.line, p.line.batch.currency) != row_sig for p in existing
             )
         ):
-            raise Conflict("请由独立复核员核对已入账来源")
+            raise Conflict("Posted source must be verified by an independent reviewer")
         row.dismissed = True
         audit(request, "finance.dismiss", uid(row))
     elif data["resume"]:
         if not row.held:
-            raise Conflict("该行未暂缓")
+            raise Conflict("This row is not on hold")
         row.held = False
         audit(request, "finance.resume", uid(row))
     elif row.held:
-        raise Conflict("该行已暂缓，请先恢复复核")
+        raise Conflict("This row is on hold; resume review first")
     elif data["accept"]:
         reference = row.source or data["reference"]
         sub, status = Reconciliation(b, [row], reference).match(row, reference)
         if row.net_minor < 0:
-            if status != "待关联原销售":
+            if status != "Pending original sale link":
                 raise Conflict(status)
             refund = reverse(b, row, data, key(b, reference))
             row.reason = data["reason"]
@@ -557,8 +557,8 @@ def review(request, id):
             row.save()
             audit(request, "finance.reverse", uid(refund))
             return Response(preview(b, request.user))
-        if status != "可入账" or uid(sub.snapshot) != str(data["snapshot"]):
-            raise Conflict("请重新核对来源与生效版本 · " + status)
+        if status != "Ready to post" or uid(sub.snapshot) != str(data["snapshot"]):
+            raise Conflict("Re-verify source and active snapshot · " + status)
         try:
             with transaction.atomic():
                 post = Posting.objects.create(
@@ -569,7 +569,7 @@ def review(request, id):
                     submission=sub,
                 )
         except IntegrityError:
-            raise Conflict("来源已入账，请刷新")
+            raise Conflict("Source already posted; please refresh")
         values = distribute(row.net_minor, document(sub.snapshot))
         Allocation.objects.bulk_create(
             [Allocation(posting=post, party=k, amount=v) for k, v in values.items()]
@@ -578,7 +578,7 @@ def review(request, id):
     else:
         context = Reconciliation(b, [row], data["reference"])
         if context.hold_origin(row, row.source or data["reference"]):
-            raise Conflict("该来源已暂缓，请在原批次恢复复核")
+            raise Conflict("Source is on hold; resume review in the original batch")
         row.held = True
         audit(request, "finance.hold", uid(row))
     row.reason = data["reason"]
