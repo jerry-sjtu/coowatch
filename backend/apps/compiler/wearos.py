@@ -53,15 +53,76 @@ class BuildError(Exception):
         self.diagnostics = diagnostics or {"error": code}
 
 
+JAVA_KEYWORDS = frozenset(
+    {
+        "abstract",
+        "assert",
+        "boolean",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "class",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extends",
+        "false",
+        "final",
+        "finally",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "implements",
+        "import",
+        "instanceof",
+        "int",
+        "interface",
+        "long",
+        "native",
+        "new",
+        "null",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "short",
+        "static",
+        "strictfp",
+        "super",
+        "switch",
+        "synchronized",
+        "this",
+        "throw",
+        "throws",
+        "transient",
+        "true",
+        "try",
+        "void",
+        "volatile",
+        "while",
+        "_",
+    }
+)
+
+
 def sanitize_package_name(project):
     prefix = getattr(settings, "WEAROS_PACKAGE_PREFIX", "com.coowatch.watchface").strip(
         "."
     )
     raw = re.sub(r"[^a-z0-9_]+", "_", (project.slug or "watchface").lower()).strip("_")
-    if not raw or not raw[0].isalpha():
-        raw = "wf_" + (raw or "face")
-    pkg = f"{prefix}.{raw}"
-    return pkg[:128].rstrip(".")
+    max_raw = max(4, 128 - len(prefix) - 1)
+    raw = raw[:max_raw].rstrip("_")
+    if not raw or not raw[0].isalpha() or raw in JAVA_KEYWORDS:
+        raw = ("wf_" + (raw or "face"))[:max_raw].rstrip("_")
+    return f"{prefix}.{raw}"
 
 
 def _res_name(idx, layer_id):
@@ -560,9 +621,11 @@ class WearOsWffEmitter:
                 or DEFAULT_METRIC_TEMPLATES.get(layer["binding"], "{value}")
             )
             if "{value}" in tpl:
+                param_count = tpl.count("{value}")
                 tpl_el = ET.SubElement(font_el, "Template")
                 tpl_el.text = tpl.replace("%", "%%").replace("{value}", "%s")
-                ET.SubElement(tpl_el, "Parameter", expression=expr)
+                for _ in range(param_count):
+                    ET.SubElement(tpl_el, "Parameter", expression=expr)
             else:
                 font_el.text = tpl
         _append_aod_variants(part, layer, aod_cfg)

@@ -85,7 +85,10 @@ function metricText(l: Layer) {
   return tpl.includes("{value}") ? tpl.replace(/\{value\}/g, entry.raw) : tpl;
 }
 function layerText(l: Layer) {
-  if (l.type === "time") return formatTime(props.clock, l.format);
+  if (l.type === "time") {
+    const fmt = props.aod && l.format === "HH:mm:ss" ? "HH:mm" : l.format;
+    return formatTime(props.clock, fmt);
+  }
   if (l.type === "date") return formatDate(props.day, l.format);
   if (l.type === "metric") return metricText(l);
   return "";
@@ -118,7 +121,8 @@ function rect(l: Layer) {
   }
   let wMult = 1.37;
   if (l.type === "time") {
-    wMult = l.format === "HH:mm:ss" ? 4.5 : 3.04;
+    const fmt = props.aod && l.format === "HH:mm:ss" ? "HH:mm" : l.format;
+    wMult = fmt === "HH:mm:ss" ? 4.5 : 3.04;
   } else if (l.type === "date") {
     wMult = l.format === "dd" ? 1.37 : l.format === "MM-dd" ? 2.9 : 3.5;
   } else if (l.type === "metric") {
@@ -153,7 +157,10 @@ function aodPaint(l: Layer) {
   return { color: chosen, outline: true };
 }
 function isVisibleInMode(l: Layer) {
-  return !props.aod || (l.aodVisible === true && l.aodStyle !== "hide");
+  if (!props.aod) return true;
+  if (props.design.aod?.enabled === false) return false;
+  if (l.type === "hand" && l.unit === "second") return false;
+  return l.aodVisible === true && l.aodStyle !== "hide";
 }
 function digits(
   ctx: CanvasRenderingContext2D,

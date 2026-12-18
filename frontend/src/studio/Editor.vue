@@ -71,6 +71,7 @@ const maxLayers = computed(() => (isV2.value ? 16 : 12));
 const builds = ref<Build[]>([]);
 const building = ref(false);
 const buildVersion = ref("");
+let lastAutoBuildVersion = "";
 const buildError = ref("");
 let buildPollTimer = 0;
 let unmounted = false;
@@ -88,6 +89,18 @@ const layer = computed(() =>
   draft.value?.cff.layers.find((l) => l.id === active.value),
 );
 const head = computed(() => data.value?.current ?? undefined);
+watch(
+  () => head.value?.seq,
+  (seq) => {
+    if (!seq) return;
+    const suggested = `1.0.${seq}`;
+    if (!buildVersion.value || buildVersion.value === lastAutoBuildVersion) {
+      buildVersion.value = suggested;
+      lastAutoBuildVersion = suggested;
+    }
+  },
+  { immediate: true },
+);
 const target = computed(
   () => data.value?.history.find((r) => r.id === selected.value) ?? head.value,
 );
@@ -223,7 +236,6 @@ onMounted(async () => {
   await run(() => refresh(true));
   if (unmounted) return;
   syncActive();
-  if (head.value && !buildVersion.value) buildVersion.value = `1.0.${head.value.seq}`;
   await loadBuilds();
 });
 onUnmounted(() => {
@@ -469,7 +481,6 @@ function submit(asProposal: boolean) {
     stack.value = [];
     await refresh();
     syncActive();
-    if (head.value) buildVersion.value ||= `1.0.${head.value.seq}`;
     notice.value = asProposal
       ? "Proposal submitted; awaiting owner merge"
       : "Saved mainline version";
@@ -1289,20 +1300,21 @@ function diff(before?: Design, after?: Design) {
                 {{ b.diagnostics.error }}
               </p>
               <p
-                v-for="w in b.diagnostics?.warnings || []"
-                :key="w"
+                v-for="(w, wi) in b.diagnostics?.warnings || []"
+                :key="'w-' + wi"
               >
                 Warning: {{ w }}
               </p>
               <p
-                v-for="err in [
+                v-for="(err, ei) in [
+                  ...(b.diagnostics?.errors || []),
                   ...(b.diagnostics?.validator_errors || []),
                   ...(b.diagnostics?.license_errors || []),
                   ...(b.diagnostics?.release_error
                     ? [b.diagnostics.release_error]
                     : []),
                 ]"
-                :key="err"
+                :key="'e-' + ei"
                 role="alert"
               >
                 {{ err }}

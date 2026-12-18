@@ -278,6 +278,17 @@ def publish(job, state, result, files):
     current.state = state
     current.lease = None
     current.save()
+    if current.kind == "compile" and state != "done":
+        from apps.compiler.models import Build
+
+        Build.objects.filter(task=current, finished_at__isnull=True).update(
+            finished_at=now(),
+            diagnostics={
+                "error": result.get("error", "compile_failed")
+                if isinstance(result, dict)
+                else "compile_failed"
+            },
+        )
     return True
 
 
@@ -318,17 +329,6 @@ def work(kinds=None):
         if job.kind == "compile":
             result = {"error": type(exc).__name__}
     published = publish(job, state, result, files)
-    if published and job.kind == "compile" and state != "done":
-        from apps.compiler.models import Build
-
-        Build.objects.filter(task=job, finished_at__isnull=True).update(
-            finished_at=now(),
-            diagnostics={
-                "error": result.get("error", "compile_failed")
-                if isinstance(result, dict)
-                else "compile_failed"
-            },
-        )
     if not published or state != "done":
         for _, _, key in files:
             storage.remove(key)

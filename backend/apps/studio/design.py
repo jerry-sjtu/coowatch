@@ -145,6 +145,27 @@ def validate_design(variant, cff):
     return {layer: items[key] for layer, key in assets.items()}
 
 
+def _requires_cff_v2(cff):
+    if cff.get("target") == "wearos-round-450":
+        return True
+    layers = cff.get("layers", [])
+    if len(layers) > 12:
+        return True
+    for layer in layers:
+        ltype = layer.get("type")
+        if ltype not in ("image", "time", "date"):
+            return True
+        if {"aodVisible", "aodStyle", "aodColor"} & layer.keys():
+            return True
+        if ltype == "image" and layer.get("fit") != "cover":
+            return True
+        if ltype == "time" and layer.get("format") != "HH:mm":
+            return True
+        if ltype == "date" and layer.get("format") != "dd":
+            return True
+    return False
+
+
 def merge(base, head, proposed, choices):
     conflicts = []
 
@@ -173,21 +194,33 @@ def merge(base, head, proposed, choices):
                     ),
                     k,
                 )
+    merged_layers = [selected[k] for k in order if selected[k]]
+    schema_version = choose(
+        "$schemaVersion",
+        *(c.get("schemaVersion", 1) for c in (base, head, proposed)),
+    )
     merged = {
         **head,
+        "schemaVersion": schema_version,
         "theme": choose(
             "$theme", *(c.get("theme", "tide") for c in (base, head, proposed))
         ),
-        "layers": [selected[k] for k in order if selected[k]],
+        "layers": merged_layers,
     }
-    if (
-        head.get("schemaVersion") == 2 or proposed.get("schemaVersion") == 2
-    ) and any("aod" in c for c in (base, head, proposed)):
+    if _requires_cff_v2(merged):
+        merged["schemaVersion"] = 2
+    if merged["schemaVersion"] == 2:
         aod = choose("$aod", *(c.get("aod") for c in (base, head, proposed)))
-        if aod is not None:
-            merged["aod"] = aod
-        else:
-            merged.pop("aod", None)
+        if aod is None:
+            aod = (
+                head.get("aod")
+                or proposed.get("aod")
+                or base.get("aod")
+                or {"enabled": True}
+            )
+        merged["aod"] = aod
+    else:
+        merged.pop("aod", None)
     return merged, conflicts
 
 

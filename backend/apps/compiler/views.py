@@ -135,9 +135,12 @@ def _create_build(request, id):
                 raise s.ValidationError(
                     f"Asset license for layer '{ref.layer}' has expired"
                 )
-            if signing_mode == "platform_store" and not asset.license.commercial:
+            if (
+                signing_mode in ("platform_store", "platform_push")
+                and not asset.license.commercial
+            ):
                 raise s.ValidationError(
-                    f"Asset for layer '{ref.layer}' is not licensed for commercial store builds"
+                    f"Asset for layer '{ref.layer}' is not licensed for commercial platform builds"
                 )
         if register_release and (
             Release.objects.filter(

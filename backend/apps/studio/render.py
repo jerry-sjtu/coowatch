@@ -128,9 +128,12 @@ def _metric_text(layer):
     return tpl.replace("{value}", raw) if "{value}" in tpl else tpl
 
 
-def _layer_text(layer, clock, date):
+def _layer_text(layer, clock, date, aod=False):
     if layer["type"] == "time":
-        return _format_time(clock, layer.get("format", "HH:mm"))
+        fmt = layer.get("format", "HH:mm")
+        if aod and fmt == "HH:mm:ss":
+            fmt = "HH:mm"
+        return _format_time(clock, fmt)
     if layer["type"] == "date":
         return _format_date(date, layer.get("format", "dd"))
     if layer["type"] == "metric":
@@ -409,13 +412,17 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
     )
     assets = validate_design(v, cff)
     aod_cfg = cff.get("aod") or {}
+    aod_enabled = bool(aod_cfg.get("enabled", True))
     blocks, warnings = [], []
     texts = []
     for layer in cff["layers"]:
         key = layer["id"]
         ltype = layer["type"]
         if aod and (
-            layer.get("aodVisible") is not True or layer.get("aodStyle") == "hide"
+            not aod_enabled
+            or layer.get("aodVisible") is not True
+            or layer.get("aodStyle") == "hide"
+            or (ltype == "hand" and layer.get("unit") == "second")
         ):
             continue
         if ltype == "image":
@@ -475,7 +482,7 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
         draw_digits(
             canvas,
             layer,
-            _layer_text(layer, clock, date),
+            _layer_text(layer, clock, date, aod=aod),
             color=paint_color,
             outline=is_outline,
         )

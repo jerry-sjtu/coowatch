@@ -105,9 +105,12 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
 def _write_secret_file(path: Path, raw_bytes: bytes):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, raw_bytes)
-    finally:
+        handle = os.fdopen(fd, "wb")
+    except Exception:
         os.close(fd)
+        raise
+    with handle:
+        handle.write(raw_bytes)
 
 
 def _prepare_keystore(signing_mode, tmp_path: Path):
@@ -266,16 +269,31 @@ def revalidate_build(build):
             errors.append(f"{ref.layer}: License not registered")
         elif asset.license.expires and asset.license.expires <= current_time:
             errors.append(f"{ref.layer}: License expired")
-        elif build.signing_mode == "platform_store" and not asset.license.commercial:
+        elif (
+            build.signing_mode in ("platform_store", "platform_push")
+            and not asset.license.commercial
+        ):
             errors.append(f"{ref.layer}: Commercial use not permitted")
     return assets, errors
 
 
-def _fail_build(build, diagnostics, error_code):
-    build.diagnostics = diagnostics
-    build.compiler_version = settings.COMPILER_VERSION
-    build.finished_at = now()
-    build.save(update_fields=["diagnostics", "compiler_version", "finished_at"])
+def _fail_build(job, build, diagnostics, error_code):
+    with transaction.atomic():
+        current = (
+            Task.objects.select_for_update()
+            .filter(pk=job.pk, state="running", lease=job.lease, due__gt=now())
+            .first()
+        )
+        if not current:
+            return "failed", {"error": "compile_lease_expired"}
+        build.diagnostics = diagnostics
+        build.compiler_version = settings.COMPILER_VERSION
+        build.finished_at = now()
+        build.save(update_fields=["diagnostics", "compiler_version", "finished_at"])
+        current.state = "failed"
+        current.result = {"error": error_code}
+        current.lease = None
+        current.save(update_fields=["state", "result", "lease"])
     return "failed", {"error": error_code}
 
 
@@ -286,6 +304,7 @@ def execute_build_task(job):
 
     if build.variant.platform != "wearos" or not build.target_format.startswith("wearos_"):
         return _fail_build(
+            job,
             build,
             {"error": "unsupported_platform", "platform": build.variant.platform},
             "unsupported_platform",
@@ -294,6 +313,7 @@ def execute_build_task(job):
     assets, license_errors = revalidate_build(build)
     if license_errors:
         return _fail_build(
+            job,
             build,
             {"error": "license_validation_failed", "license_errors": license_errors},
             "license_validation_failed",
@@ -305,6 +325,7 @@ def execute_build_task(job):
         version=build.version_name,
     ).exists():
         return _fail_build(
+            job,
             build,
             {
                 "error": "release_conflict",
@@ -313,9 +334,8 @@ def execute_build_task(job):
             "release_conflict",
         )
 
-    if not build.package_name:
-        build.package_name = sanitize_package_name(build.project)
-        build.save(update_fields=["package_name"])
+    package_name = build.package_name or sanitize_package_name(build.project)
+    build.package_name = package_name
 
     diagnostics = {}
     ks_path = None
@@ -528,13 +548,19 @@ def execute_build_task(job):
             except ToolError as exc:
                 diagnostics["error"] = "validator_failed"
                 diagnostics["validator_errors"] = exc.lines
-                return _fail_build(build, diagnostics, "validator_failed")
+                return _fail_build(job, build, diagnostics, "validator_failed")
 
             validation_token = parse_validation_token(val_proc.stdout, val_proc.stderr)
+            if build.signing_mode == "platform_push" and not validation_token:
+                diagnostics["error"] = "missing_validation_token"
+                diagnostics["validator_errors"] = [
+                    "validator-push-cli succeeded without returning a validationToken"
+                ]
+                return _fail_build(job, build, diagnostics, "missing_validation_token")
             final_bytes = output_artifact.read_bytes()
         except BuildError as exc:
             merged_diag = {**diagnostics, **exc.diagnostics}
-            return _fail_build(build, merged_diag, exc.code)
+            return _fail_build(job, build, merged_diag, exc.code)
         finally:
             if ks_path is not None:
                 ks_path.unlink(missing_ok=True)
@@ -544,9 +570,12 @@ def execute_build_task(job):
     cleanup_storage = True
     try:
         with transaction.atomic():
-            if not Task.objects.filter(
-                pk=job.pk, state="running", lease=job.lease, due__gt=now()
-            ).exists():
+            current = (
+                Task.objects.select_for_update()
+                .filter(pk=job.pk, state="running", lease=job.lease, due__gt=now())
+                .first()
+            )
+            if not current:
                 return "failed", {"error": "compile_lease_expired"}
             try:
                 with transaction.atomic():
@@ -578,8 +607,19 @@ def execute_build_task(job):
             except IntegrityError:
                 diagnostics["error"] = "release_conflict"
                 diagnostics["release_error"] = "Release version already exists"
-                return _fail_build(build, diagnostics, "release_conflict")
+                build.diagnostics = diagnostics
+                build.compiler_version = settings.COMPILER_VERSION
+                build.finished_at = now()
+                build.save(
+                    update_fields=["diagnostics", "compiler_version", "finished_at"]
+                )
+                current.state = "failed"
+                current.result = {"error": "release_conflict"}
+                current.lease = None
+                current.save(update_fields=["state", "result", "lease"])
+                return "failed", {"error": "release_conflict"}
 
+            build.package_name = package_name
             build.artifact = asset
             build.release = release
             build.validation_token = validation_token
@@ -588,6 +628,7 @@ def execute_build_task(job):
             build.finished_at = now()
             build.save(
                 update_fields=[
+                    "package_name",
                     "artifact",
                     "release",
                     "validation_token",
@@ -596,14 +637,19 @@ def execute_build_task(job):
                     "finished_at",
                 ]
             )
+            result = {
+                "build": uid(build),
+                "artifact": uid(build.artifact),
+                "release": uid(build.release),
+                "validation_token": bool(validation_token),
+            }
+            current.state = "done"
+            current.result = result
+            current.lease = None
+            current.save(update_fields=["state", "result", "lease"])
             cleanup_storage = False
     finally:
         if cleanup_storage:
             storage.remove(storage_key)
 
-    return "done", {
-        "build": uid(build),
-        "artifact": uid(build.artifact),
-        "release": uid(build.release),
-        "validation_token": bool(validation_token),
-    }
+    return "done", result

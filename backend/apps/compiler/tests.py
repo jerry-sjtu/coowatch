@@ -1033,3 +1033,188 @@ class CompilerPipelineAndApiTests(CompilerTestBase):
         self.assertIsNone(b.artifact)
         self.assertEqual(b.diagnostics, {})
 
+    def test_stale_worker_failure_does_not_overwrite_completed_build(self):
+        from apps.compiler.services import execute_build_task
+
+        rev = self.create_wearos_revision()
+        created = self.post(
+            self.owner,
+            f"{self.base}/builds",
+            {"revision": str(rev.public_id), "target_format": "wearos_wff_apk"},
+            expected=202,
+        )
+        job_a = jobs.claim(("compile",))
+        self.assertIsNotNone(job_a)
+
+        # Simulate Worker A's lease expiring, Worker B reclaiming and succeeding,
+        # while Worker A subsequently fails inside aapt2.
+        def steal_complete_then_fail(argv, **kwargs):
+            if Path(argv[0]).name == "aapt2":
+                Task.objects.filter(pk=job_a.pk).update(due=now() - timedelta(seconds=10))
+                with patch(
+                    "apps.compiler.services.subprocess.run", side_effect=FakeToolchain()
+                ):
+                    self.assertTrue(jobs.work(("compile",)))
+                return subprocess.CompletedProcess(argv, 1, "", "stale aapt2 error")
+            return FakeToolchain()(argv, **kwargs)
+
+        with patch(
+            "apps.compiler.services.subprocess.run",
+            side_effect=steal_complete_then_fail,
+        ):
+            state, result = execute_build_task(job_a)
+
+        self.assertEqual(state, "failed")
+        self.assertEqual(result, {"error": "compile_lease_expired"})
+        b = Build.objects.get(public_id=created["id"])
+        self.assertEqual(b.task.state, "done")
+        self.assertIsNotNone(b.artifact)
+        self.assertEqual(b.validation_token, "tok_valid_123")
+        self.assertNotIn("error", b.diagnostics)
+
+    def test_platform_push_enforces_commercial_license_and_requires_token(self):
+        art_id = self.upload_artwork(commercial=False)
+        cff = {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "wearos-round-450",
+            "theme": "tide",
+            "aod": {"enabled": True},
+            "layers": [
+                {
+                    "id": "bg",
+                    "type": "image",
+                    "asset": art_id,
+                    "anchor": [0.5, 0.5],
+                    "fit": "cover",
+                    "crop": [0, 0, 1, 1],
+                    "size": 1,
+                },
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.3],
+                    "format": "HH:mm",
+                    "color": "#FFFFFF",
+                },
+            ],
+        }
+        rev = self.create_wearos_revision(cff)
+        # Non-commercial artwork rejected pre-enqueue for platform_push
+        self.post(
+            self.owner,
+            f"{self.base}/builds",
+            {
+                "revision": str(rev.public_id),
+                "target_format": "wearos_wff_apk",
+                "signing_mode": "platform_push",
+            },
+            expected=400,
+        )
+
+        # Flip commercial to True to enqueue, then revoke commercial before worker runs
+        License.objects.filter(asset__public_id=art_id).update(commercial=True)
+        created = self.post(
+            self.owner,
+            f"{self.base}/builds",
+            {
+                "revision": str(rev.public_id),
+                "target_format": "wearos_wff_apk",
+                "signing_mode": "platform_push",
+                "version_name": "4.0.0",
+            },
+            expected=202,
+        )
+        License.objects.filter(asset__public_id=art_id).update(commercial=False)
+        call_command("worker", "--once", "--queue=compile")
+        b = Build.objects.get(public_id=created["id"])
+        self.assertEqual(b.task.state, "failed")
+        self.assertIn("license_errors", b.diagnostics)
+
+        # Re-enable commercial; validator succeeding with empty stdout must fail platform_push
+        License.objects.filter(asset__public_id=art_id).update(commercial=True)
+        push2 = self.post(
+            self.owner,
+            f"{self.base}/builds",
+            {
+                "revision": str(rev.public_id),
+                "target_format": "wearos_wff_apk",
+                "signing_mode": "platform_push",
+                "version_name": "4.0.1",
+            },
+            expected=202,
+        )
+        fake_empty = FakeToolchain(validator_stdout="OK", validator_returncode=0)
+        with (
+            override_settings(
+                WEAROS_PUSH_WF_KEYSTORE_B64=base64.b64encode(b"PUSH_KS").decode(),
+                WEAROS_PUSH_WF_KEYSTORE_PASS="kspass",
+                WEAROS_PUSH_WF_KEY_ALIAS="pushalias",
+                WEAROS_PUSH_WF_KEY_PASS="keypass",
+            ),
+            patch("apps.compiler.services.subprocess.run", side_effect=fake_empty),
+        ):
+            call_command("worker", "--once", "--queue=compile")
+        b2 = Build.objects.get(public_id=push2["id"])
+        self.assertEqual(b2.task.state, "failed")
+        self.assertEqual(b2.diagnostics.get("error"), "missing_validation_token")
+        self.assertIsNone(b2.artifact)
+        self.assertIsNone(b2.release)
+
+    def test_wff_multi_value_template_and_java_keyword_package_name(self):
+        from types import SimpleNamespace
+        from apps.compiler.wearos import sanitize_package_name
+
+        for kw in ("default", "class", "public", "new"):
+            pkg = sanitize_package_name(SimpleNamespace(slug=kw))
+            self.assertEqual(pkg, f"com.coowatch.watchface.wf_{kw}")
+
+        cff = {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "wearos-round-450",
+            "theme": "tide",
+            "aod": {"enabled": True},
+            "layers": [
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.3],
+                    "format": "HH:mm",
+                    "color": "#FFFFFF",
+                    "aodVisible": True,
+                },
+                {
+                    "id": "dup_metric",
+                    "type": "metric",
+                    "anchor": [0.5, 0.65],
+                    "binding": "heart_rate",
+                    "template": "{value}/{value} BPM",
+                    "color": "#FFFFFF",
+                    "aodVisible": False,
+                },
+            ],
+        }
+        rev = self.create_wearos_revision(cff)
+        build = Build(
+            project=self.project,
+            author=self.owner,
+            variant=rev.variant,
+            revision=rev,
+            target_format="wearos_wff_apk",
+            signing_mode="debug",
+            version_name="1.0.0",
+            version_code=1,
+            package_name="com.coowatch.watchface.wf_default",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            WearOsWffEmitter().emit(build, rev, {}, out)
+            wf = ET.parse(out / "res" / "raw" / "watchface.xml").getroot()
+            tpl_el = wf.find(".//PartText//Template")
+            self.assertIsNotNone(tpl_el)
+            self.assertEqual(tpl_el.text, "%s/%s BPM")
+            params = tpl_el.findall("Parameter")
+            self.assertEqual(len(params), 2)
+            self.assertTrue(all(p.attrib["expression"] == "[HEART_RATE]" for p in params))
+

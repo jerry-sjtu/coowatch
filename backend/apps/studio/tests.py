@@ -1079,3 +1079,187 @@ class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
             build.refresh_from_db()
             self.assertIsNone(build.finished_at)
             self.assertEqual(build.diagnostics, {})
+
+    def test_cff_v1_v2_three_way_merge_preserves_schema_validity(self):
+        from .design import SCHEMA, merge
+
+        v1_base = {
+            "schemaVersion": 1,
+            "profileVersion": 1,
+            "target": "huawei-round-pilot",
+            "theme": "tide",
+            "layers": [
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.34],
+                    "size": 0.17,
+                    "color": "#FFFFFF",
+                    "format": "HH:mm",
+                }
+            ],
+        }
+        v2_prop = {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "huawei-round-pilot",
+            "theme": "dusk",
+            "aod": {"enabled": True, "dimColor": "#777777"},
+            "layers": [
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.34],
+                    "size": 0.17,
+                    "color": "#FFFFFF",
+                    "format": "HH:mm",
+                    "aodVisible": True,
+                }
+            ],
+        }
+        # v1 head + v2 proposal -> upgrades cleanly to valid v2 with aod
+        merged, conflicts = merge(v1_base, v1_base, v2_prop, {})
+        self.assertEqual(conflicts, [])
+        self.assertEqual(merged["schemaVersion"], 2)
+        self.assertEqual(merged["aod"], {"enabled": True, "dimColor": "#777777"})
+        self.assertTrue(SCHEMA.is_valid(merged))
+
+        # v2 head + v1 proposal -> stays valid v2 and keeps head's aod
+        merged2, conflicts2 = merge(v1_base, v2_prop, v1_base, {})
+        self.assertEqual(conflicts2, [])
+        self.assertEqual(merged2["schemaVersion"], 2)
+        self.assertEqual(merged2["aod"], {"enabled": True, "dimColor": "#777777"})
+        self.assertTrue(SCHEMA.is_valid(merged2))
+
+        # v2 base & head downgraded by v1 proposal (only v1 layers) -> valid v1 without aod
+        v2_base = {**v1_base, "schemaVersion": 2, "aod": {"enabled": True}}
+        merged3, conflicts3 = merge(v2_base, v2_base, v1_base, {})
+        self.assertEqual(conflicts3, [])
+        self.assertEqual(merged3["schemaVersion"], 1)
+        self.assertNotIn("aod", merged3)
+        self.assertTrue(SCHEMA.is_valid(merged3))
+
+        # v2 head with v2-only hand layer + v1 proposal -> stays valid v2 with aod
+        v2_head_hand = {
+            **v2_base,
+            "layers": [
+                *v2_base["layers"],
+                {
+                    "id": "min",
+                    "type": "hand",
+                    "unit": "minute",
+                    "anchor": [0.5, 0.5],
+                    "length": 0.35,
+                    "width": 0.02,
+                    "color": "#FFFFFF",
+                },
+            ],
+        }
+        merged4, conflicts4 = merge(v2_base, v2_head_hand, v1_base, {})
+        self.assertEqual(conflicts4, [])
+        self.assertEqual(merged4["schemaVersion"], 2)
+        self.assertIn("aod", merged4)
+        self.assertTrue(SCHEMA.is_valid(merged4))
+
+    def test_aod_render_respects_disabled_flag_hides_second_hand_and_strips_seconds(self):
+        from .models import Variant
+        from .render import aod_on_pixel_ratio, render
+
+        variant = Variant.objects.create(project=self.project, platform="wearos")
+
+        # 1. aod.enabled=False must render all-black even if layers have aodVisible=True
+        rev_disabled = Revision.objects.create(
+            variant=variant,
+            author=self.a,
+            seq=1,
+            cff={
+                "schemaVersion": 2,
+                "profileVersion": 1,
+                "target": "wearos-round-450",
+                "theme": "tide",
+                "aod": {"enabled": False},
+                "layers": [
+                    {
+                        "id": "clock",
+                        "type": "time",
+                        "anchor": [0.5, 0.5],
+                        "size": 0.18,
+                        "color": "#FFFFFF",
+                        "format": "HH:mm",
+                        "aodVisible": True,
+                    }
+                ],
+            },
+            digest="a" * 64,
+            note="aod disabled",
+            main=True,
+        )
+        img_disabled, _, _ = render(rev_disabled, clock="08:08:45", aod=True)
+        self.assertEqual(aod_on_pixel_ratio(img_disabled, 450, 450), 0.0)
+
+        # 2. Second hand with aodVisible=True is hidden in AOD, and HH:mm:ss degrades to HH:mm
+        rev_sec = Revision.objects.create(
+            variant=variant,
+            author=self.a,
+            seq=2,
+            cff={
+                "schemaVersion": 2,
+                "profileVersion": 1,
+                "target": "wearos-round-450",
+                "theme": "tide",
+                "aod": {"enabled": True},
+                "layers": [
+                    {
+                        "id": "clock",
+                        "type": "time",
+                        "anchor": [0.5, 0.3],
+                        "size": 0.16,
+                        "color": "#FFFFFF",
+                        "format": "HH:mm:ss",
+                        "aodVisible": True,
+                    },
+                    {
+                        "id": "sec",
+                        "type": "hand",
+                        "unit": "second",
+                        "anchor": [0.5, 0.5],
+                        "length": 0.4,
+                        "width": 0.04,
+                        "color": "#FF0000",
+                        "aodVisible": True,
+                    },
+                ],
+            },
+            digest="b" * 64,
+            note="with seconds",
+            main=True,
+        )
+        rev_min = Revision.objects.create(
+            variant=variant,
+            author=self.a,
+            seq=3,
+            cff={
+                "schemaVersion": 2,
+                "profileVersion": 1,
+                "target": "wearos-round-450",
+                "theme": "tide",
+                "aod": {"enabled": True},
+                "layers": [
+                    {
+                        "id": "clock",
+                        "type": "time",
+                        "anchor": [0.5, 0.3],
+                        "size": 0.16,
+                        "color": "#FFFFFF",
+                        "format": "HH:mm",
+                        "aodVisible": True,
+                    }
+                ],
+            },
+            digest="c" * 64,
+            note="minutes only",
+            main=True,
+        )
+        img_sec_aod, _, _ = render(rev_sec, clock="08:08:45", aod=True)
+        img_min_aod, _, _ = render(rev_min, clock="08:08:45", aod=True)
+        self.assertEqual(img_sec_aod.tobytes(), img_min_aod.tobytes())

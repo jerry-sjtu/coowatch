@@ -65,6 +65,7 @@ export interface Build {
   validation_token: string;
   diagnostics: {
     error?: string;
+    errors?: string[];
     warnings?: string[];
     validator_errors?: string[];
     license_errors?: string[];

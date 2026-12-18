@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -358,6 +359,51 @@ class ToolchainSyncTests(unittest.TestCase):
             }
         )
         self.assertNotEqual(res3.returncode, 0)
+
+    def test_nested_dest_dir_created_and_swap_failure_restores_backup(self):
+        # 1. Nested non-existent parent directory for WFF_TOOLS_DEST
+        raw_v1, sha_v1 = make_tar_gz({"bin/tool": b"v1"})
+        self._put_r2_object("coowatch-private", "toolchain/nested-v1.tar.gz", raw_v1)
+
+        nested_dest = self.cache_dir / "deep" / "nested" / "wff-tools"
+        res1 = self._run_sync(
+            {
+                "WFF_TOOLS_KEY": "toolchain/nested-v1.tar.gz",
+                "WFF_TOOLS_SHA256": sha_v1,
+                "WFF_TOOLS_DEST": str(nested_dest),
+            }
+        )
+        self.assertEqual(res1.returncode, 0, msg=res1.stderr)
+        self.assertEqual((nested_dest / "bin" / "tool").read_bytes(), b"v1")
+
+        # 2. If second mv (staging -> dest) fails, previous dest_dir is restored
+        raw_v2, sha_v2 = make_tar_gz({"bin/tool": b"v2"})
+        self._put_r2_object("coowatch-private", "toolchain/nested-v2.tar.gz", raw_v2)
+
+        wrapper_bin = self.root / "fail_mv_bin"
+        wrapper_bin.mkdir(exist_ok=True)
+        real_mv = shutil.which("mv")
+        mv_wrapper = wrapper_bin / "mv"
+        mv_wrapper.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "$1" == *".staging."* ]]; then exit 1; fi\n'
+            f'exec "{real_mv}" "$@"\n',
+            encoding="utf-8",
+        )
+        mv_wrapper.chmod(0o755)
+
+        res2 = self._run_sync(
+            {
+                "WFF_TOOLS_KEY": "toolchain/nested-v2.tar.gz",
+                "WFF_TOOLS_SHA256": sha_v2,
+                "WFF_TOOLS_DEST": str(nested_dest),
+                "PATH": f"{wrapper_bin}:{self.bin_dir}:/usr/bin:/bin:/usr/local/bin",
+            }
+        )
+        self.assertNotEqual(res2.returncode, 0)
+        # Existing v1 cache must be rolled back intact
+        self.assertTrue((nested_dest / "bin" / "tool").exists())
+        self.assertEqual((nested_dest / "bin" / "tool").read_bytes(), b"v1")
 
 
 if __name__ == "__main__":

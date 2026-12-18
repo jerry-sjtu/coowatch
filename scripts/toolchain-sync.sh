@@ -15,8 +15,13 @@ CIQ_SDK_KEY="${CIQ_SDK_KEY:-}"
 CIQ_SDK_SHA256="${CIQ_SDK_SHA256:-}"
 
 _CLEANUP_PATHS=()
+_ROLLBACK_DEST=""
+_ROLLBACK_BACKUP=""
 
 cleanup_all() {
+  if [[ -n "${_ROLLBACK_BACKUP}" ]] && [[ -n "${_ROLLBACK_DEST}" ]] && [[ -e "${_ROLLBACK_BACKUP}" ]] && [[ ! -e "${_ROLLBACK_DEST}" ]]; then
+    mv "${_ROLLBACK_BACKUP}" "${_ROLLBACK_DEST}" || true
+  fi
   local p
   for p in "${_CLEANUP_PATHS[@]+"${_CLEANUP_PATHS[@]}"}"; do
     if [[ -n "${p}" ]] && [[ -e "${p}" ]]; then
@@ -234,10 +239,23 @@ else:
     raise ValueError(f"Unsupported toolchain archive extension for key: {key}")
 PY
 
+  mkdir -p "$(dirname "${dest_dir}")"
   if [[ -e "${dest_dir}" ]]; then
     mv "${dest_dir}" "${backup_dir}"
+    _ROLLBACK_DEST="${dest_dir}"
+    _ROLLBACK_BACKUP="${backup_dir}"
   fi
-  mv "${staging_dir}" "${dest_dir}"
+  if ! mv "${staging_dir}" "${dest_dir}"; then
+    if [[ -n "${_ROLLBACK_BACKUP}" ]] && [[ -e "${_ROLLBACK_BACKUP}" ]] && [[ ! -e "${dest_dir}" ]]; then
+      mv "${_ROLLBACK_BACKUP}" "${dest_dir}" || true
+    fi
+    _ROLLBACK_DEST=""
+    _ROLLBACK_BACKUP=""
+    err "${name}: failed to move staged toolchain into ${dest_dir}."
+    return 1
+  fi
+  _ROLLBACK_DEST=""
+  _ROLLBACK_BACKUP=""
   rm -rf "${backup_dir}"
 
   printf '%s\n' "${expected_sha}" > "${stamp_tmp}"
