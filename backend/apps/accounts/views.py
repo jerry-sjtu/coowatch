@@ -6,7 +6,9 @@ from datetime import timedelta
 import jwt
 import requests
 from allauth.socialaccount.models import SocialAccount
+from django.conf import settings
 from django.contrib.auth import login, logout
+from django.contrib.auth.models import Permission
 from django.db import IntegrityError, transaction
 from django.http import Http404, JsonResponse
 from django.middleware.csrf import get_token
@@ -40,6 +42,7 @@ def me(request):
     data = {
         "csrf": get_token(request),
         "providers": providers.available(),
+        "demo": settings.DEBUG and settings.DEMO_LOGIN,
         "user": None,
     }
     if u.is_authenticated:
@@ -253,4 +256,94 @@ def unbind(request, p):
     account.delete()
     audit(request, "auth.unbind", p)
     logout(request)
+    return redirect("/")
+
+
+DEMO_ACCOUNTS = {
+    "owner": {
+        "uid": "demo-owner",
+        "name": "Demo Owner",
+        "role": "owner",
+        "staff": False,
+        "perms": (),
+    },
+    "collaborator": {
+        "uid": "demo-collaborator",
+        "name": "Demo Collaborator",
+        "role": "creator",
+        "staff": False,
+        "perms": (),
+    },
+    "reviewer": {
+        "uid": "demo-reviewer",
+        "name": "Demo Reviewer",
+        "role": "",
+        "staff": True,
+        "perms": (
+            "verify_submission",
+            "review_batch",
+            "confirm_platform",
+            "view_feedback",
+            "view_audit",
+        ),
+    },
+}
+
+
+@require_POST
+@transaction.atomic
+def demo_login(request):
+    if not (settings.DEBUG and settings.DEMO_LOGIN):
+        raise Http404
+    role = request.POST.get("role", "owner")
+    spec = DEMO_ACCOUNTS.get(role)
+    if not spec:
+        raise Http404
+    provider = "google"
+    uid = spec["uid"]
+    grant, _ = Admission.objects.select_for_update().get_or_create(
+        provider=provider,
+        uid=uid,
+        defaults={
+            "display_name": spec["name"],
+            "initial_role": spec["role"],
+            "enabled": True,
+        },
+    )
+    grant.enabled = True
+    grant.display_name = spec["name"]
+    if grant.bound_user_id:
+        user = grant.bound_user
+        if not user.is_active:
+            user.is_active = True
+            user.save(update_fields=["is_active"])
+    else:
+        user = User.objects.create_user(
+            username=uuid.uuid4().hex, first_name=spec["name"]
+        )
+        grant.bound_user = user
+    grant.save()
+    account, _ = SocialAccount.objects.get_or_create(
+        provider=provider, uid=uid, defaults={"user": user}
+    )
+    if account.user_id != user.pk:
+        account.user = user
+        account.save(update_fields=["user"])
+    if spec["role"]:
+        project, _ = Project.objects.get_or_create(
+            slug="tides", defaults={"name": "Tides"}
+        )
+        Member.objects.get_or_create(
+            project=project, user=user, defaults={"role": spec["role"]}
+        )
+    if spec["staff"]:
+        if not user.is_staff:
+            user.is_staff = True
+            user.save(update_fields=["is_staff"])
+        user.user_permissions.add(
+            *Permission.objects.filter(codename__in=spec["perms"])
+        )
+    login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    request.session["identity"] = account.pk
+    audit(request, "auth.demo", role)
     return redirect("/")

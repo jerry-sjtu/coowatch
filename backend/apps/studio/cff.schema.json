@@ -1,25 +1,243 @@
 {
- "$schema":"http://json-schema.org/draft-07/schema#",
- "type":"object","additionalProperties":false,
- "required":["schemaVersion","profileVersion","target","layers"],
- "properties":{
- "schemaVersion":{"const":1},"profileVersion":{"const":1},
- "target":{"enum":["huawei-round-pilot","apple-photos-pilot"]},
- "theme":{"enum":["tide","dusk","jade","ember","ink"]},
- "layers":{"type":"array","maxItems":12,"items":{"$ref":"#/definitions/layer"}}},
- "definitions":{
- "layer":{
- "type":"object","required":["id","type","anchor"],"additionalProperties":false,
- "properties":{
- "id":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"},
- "type":{"enum":["time","date","image"]},
- "anchor":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}},
- "locked":{"type":"boolean"},"size":{"type":"number","minimum":0.03,"maximum":2},
- "asset":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
- "fit":{"const":"cover"},"crop":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":0,"maximum":1}},
- "color":{"type":"string","pattern":"^#[a-fA-F0-9]{6}$"},"font":{"enum":["round","square"]},"format":{"enum":["HH:mm","dd"]}},
- "oneOf":[
- {"properties":{"type":{"const":"image"}},"required":["asset","fit","crop"]},
- {"properties":{"type":{"const":"time"},"format":{"const":"HH:mm"}},"required":["format","color"]},
- {"properties":{"type":{"const":"date"},"format":{"const":"dd"}},"required":["format","color"]}]
- }}}
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "oneOf": [
+    { "$ref": "#/definitions/cffV1" },
+    { "$ref": "#/definitions/cffV2" }
+  ],
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+    },
+    "anchor": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[a-fA-F0-9]{6}$"
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "crop": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "theme": {
+      "enum": ["tide", "dusk", "jade", "ember", "ink"]
+    },
+    "fontStyle": {
+      "enum": ["round", "square"]
+    },
+    "aodStyle": {
+      "enum": ["keep", "dim", "outline", "hide"]
+    },
+    "aodConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "maxOnPixelRatio": { "type": "number", "minimum": 0.01, "maximum": 0.25 },
+        "dimColor": { "$ref": "#/definitions/hexColor" },
+        "pixelShift": { "type": "boolean" }
+      }
+    },
+    "cffV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "profileVersion", "target", "layers"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "profileVersion": { "const": 1 },
+        "target": { "enum": ["huawei-round-pilot", "apple-photos-pilot"] },
+        "theme": { "$ref": "#/definitions/theme" },
+        "layers": {
+          "type": "array",
+          "maxItems": 12,
+          "items": { "$ref": "#/definitions/layerV1" }
+        }
+      }
+    },
+    "layerV1": {
+      "type": "object",
+      "required": ["id", "type", "anchor"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "enum": ["time", "date", "image"] },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 2 },
+        "asset": { "$ref": "#/definitions/uuid" },
+        "fit": { "const": "cover" },
+        "crop": { "$ref": "#/definitions/crop" },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "font": { "$ref": "#/definitions/fontStyle" },
+        "format": { "enum": ["HH:mm", "dd"] }
+      },
+      "oneOf": [
+        { "properties": { "type": { "const": "image" } }, "required": ["asset", "fit", "crop"] },
+        { "properties": { "type": { "const": "time" }, "format": { "const": "HH:mm" } }, "required": ["format", "color"] },
+        { "properties": { "type": { "const": "date" }, "format": { "const": "dd" } }, "required": ["format", "color"] }
+      ]
+    },
+    "cffV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "profileVersion", "target", "aod", "layers"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "profileVersion": { "const": 1 },
+        "target": { "enum": ["wearos-round-450", "huawei-round-pilot", "apple-photos-pilot"] },
+        "theme": { "$ref": "#/definitions/theme" },
+        "aod": { "$ref": "#/definitions/aodConfig" },
+        "layers": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/definitions/layerV2" }
+        }
+      }
+    },
+    "layerV2": {
+      "oneOf": [
+        { "$ref": "#/definitions/layerV2Image" },
+        { "$ref": "#/definitions/layerV2Time" },
+        { "$ref": "#/definitions/layerV2Date" },
+        { "$ref": "#/definitions/layerV2Hand" },
+        { "$ref": "#/definitions/layerV2Metric" },
+        { "$ref": "#/definitions/layerV2Arc" }
+      ]
+    },
+    "layerV2Image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "asset", "fit", "crop"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "image" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "asset": { "$ref": "#/definitions/uuid" },
+        "fit": { "enum": ["cover", "contain"] },
+        "crop": { "$ref": "#/definitions/crop" },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 2 }
+      }
+    },
+    "layerV2Time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "format", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "time" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "format": { "enum": ["HH:mm", "HH:mm:ss", "hh:mm"] },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "font": { "$ref": "#/definitions/fontStyle" },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 0.4 }
+      }
+    },
+    "layerV2Date": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "format", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "date" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "format": { "enum": ["dd", "MM-dd", "EEE dd"] },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "font": { "$ref": "#/definitions/fontStyle" },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 0.4 }
+      }
+    },
+    "layerV2Hand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "unit", "length", "width", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "hand" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "unit": { "enum": ["hour", "minute", "second"] },
+        "length": { "type": "number", "minimum": 0.05, "maximum": 0.5 },
+        "width": { "type": "number", "minimum": 0.005, "maximum": 0.1 },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "pivotRadius": { "type": "number", "minimum": 0, "maximum": 0.08 }
+      }
+    },
+    "layerV2Metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "binding", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "metric" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "binding": {
+          "enum": ["battery_pct", "steps", "heart_rate", "calories", "weather_temp", "body_battery"]
+        },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 0.4 },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "font": { "$ref": "#/definitions/fontStyle" },
+        "template": { "type": "string", "maxLength": 32 },
+        "fallback": {
+          "enum": ["battery_pct", "steps", "heart_rate", "calories", "none"]
+        }
+      }
+    },
+    "layerV2Arc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "binding", "radius", "stroke", "startAngle", "sweepAngle", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "arc" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "binding": {
+          "enum": ["battery_pct", "steps", "heart_rate", "calories"]
+        },
+        "radius": { "type": "number", "minimum": 0.05, "maximum": 0.5 },
+        "stroke": { "type": "number", "minimum": 0.005, "maximum": 0.1 },
+        "startAngle": { "type": "number", "minimum": -360, "maximum": 360 },
+        "sweepAngle": { "type": "number", "minimum": -360, "maximum": 360 },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "trackColor": { "$ref": "#/definitions/hexColor" },
+        "goal": { "type": "number", "minimum": 1 },
+        "fallback": {
+          "enum": ["battery_pct", "steps", "heart_rate", "calories", "none"]
+        }
+      }
+    }
+  }
+}

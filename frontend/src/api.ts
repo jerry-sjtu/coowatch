@@ -1,8 +1,22 @@
-export type Platform = "apple" | "huawei";
+import type { Build } from "./studio/types";
+export type Platform = "huawei" | "apple" | "wearos";
+export type BuildTargetFormat = "wearos_wff_apk" | "wearos_wff_aab";
+export type BuildSigningMode = "debug" | "platform_store" | "platform_push";
+export interface CreateBuildPayload {
+  revision: string;
+  target_format: BuildTargetFormat;
+  signing_mode: BuildSigningMode;
+  target_devices?: string[];
+  version_name?: string;
+  version_code?: number;
+  register_release?: boolean;
+}
+export type { Build };
 export type Project = { id: string; name: string; role: string };
 export type Session = {
   csrf: string;
   providers: string[];
+  demo?: boolean;
   user: null | {
     id: string;
     name: string;
@@ -150,3 +164,26 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+export function createBuild(
+  projectId: string,
+  payload: CreateBuildPayload,
+  key?: string,
+) {
+  return api<Build>("projects/" + projectId + "/builds", payload, key);
+}
+
+export async function listBuilds(projectId: string, platform?: Platform) {
+  const query = platform ? "?platform=" + encodeURIComponent(platform) : "";
+  const result = await api<Build[] | { builds: Build[] }>(
+    "projects/" + projectId + "/builds" + query,
+  );
+  return Array.isArray(result) ? result : (result.builds ?? []);
+}
+
+export function getBuild(buildId: string) {
+  return api<Build>("builds/" + buildId);
+}
+
+export const buildDownloadUrl = (buildId: string) =>
+  "/api/v1/builds/" + buildId + "/download";

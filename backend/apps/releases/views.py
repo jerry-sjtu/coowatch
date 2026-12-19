@@ -19,15 +19,19 @@ class Package(s.Serializer):
     revision = s.UUIDField(required=False, allow_null=True)
     project = s.UUIDField()
     artifact = s.UUIDField()
-    platform = s.ChoiceField(choices=("huawei", "apple"))
+    platform = s.ChoiceField(choices=("huawei", "apple", "wearos"))
     name = s.CharField(max_length=100)
     version = s.CharField(max_length=40)
-    publisher = s.CharField(max_length=100, required=False)
-    region = s.CharField(max_length=64, required=False)
-    base = s.CharField(max_length=100, required=False)
-    dependencies = s.CharField(max_length=300, required=False)
+    publisher = s.CharField(max_length=100, required=False, allow_blank=True)
+    region = s.CharField(max_length=64, required=False, allow_blank=True)
+    base = s.CharField(max_length=100, required=False, allow_blank=True)
+    dependencies = s.CharField(max_length=300, required=False, allow_blank=True)
 
     def validate(self, data):
+        if data["platform"] == "wearos":
+            data["publisher"] = data.get("publisher") or "Coowatch"
+            data["region"] = data.get("region") or "GLOBAL"
+            return data
         fields = (
             ("publisher", "region")
             if data["platform"] == "huawei"
@@ -132,7 +136,7 @@ def workspace(request, id):
     from apps.studio.models import Variant
 
     member = membership(request, id)
-    platforms = ("apple", "huawei")
+    platforms = ("apple", "huawei", "wearos")
     token = cursor(request)
     if token:
         platforms = (

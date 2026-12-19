@@ -16,6 +16,7 @@ const test = computed(() => props.release?.tests.at(-1));
 const snap = computed(() => props.data.snapshot);
 const latest = computed(() => props.release);
 const apple = computed(() => latest.value?.platform === "apple");
+const huawei = computed(() => latest.value?.platform === "huawei");
 const terms = ref({
   price_minor: 0,
   currency: "USD",
@@ -27,9 +28,11 @@ watch(
   (r, old) => {
     if (!r) return;
     const changed = r.id !== old?.id;
-    if (changed || !terms.value.region) terms.value.region = r.region || "US";
+    if (changed || !terms.value.region)
+      terms.value.region = r.region || (r.platform === "wearos" ? "GLOBAL" : "US");
     if (changed || !terms.value.publisher)
-      terms.value.publisher = r.publisher || "";
+      terms.value.publisher =
+        r.publisher || (r.platform === "wearos" ? "Coowatch" : "");
     if (apple.value) terms.value.price_minor = 0;
   },
   { immediate: true },
@@ -155,13 +158,13 @@ function approve() {
                 >Publisher<input
                   v-model="terms.publisher"
                   required
-                  :readonly="!apple"
+                  :readonly="huawei"
                   maxlength="100"
               /></label>
               <label
                 >Region<input
                   v-model="terms.region"
-                  :readonly="!apple"
+                  :readonly="huawei"
                   maxlength="64"
                   required
               /></label>

@@ -1,23 +1,83 @@
 import { api } from "../api";
+export type LayerType = "image" | "time" | "date" | "hand" | "metric" | "arc";
+export type AodStyle = "keep" | "dim" | "outline" | "hide";
+export type MetricBinding =
+  | "battery_pct"
+  | "steps"
+  | "heart_rate"
+  | "calories"
+  | "weather_temp"
+  | "body_battery";
+export type ArcBinding = "battery_pct" | "steps" | "heart_rate" | "calories";
+export type FallbackBinding = ArcBinding | "none";
+export interface AodConfig {
+  enabled: boolean;
+  maxOnPixelRatio?: number;
+  dimColor?: string;
+  pixelShift?: boolean;
+}
 export interface Layer {
   id: string;
-  type: "image" | "time" | "date";
+  type: LayerType;
   anchor: number[];
   size?: number;
   locked?: boolean;
+  aodVisible?: boolean;
+  aodStyle?: AodStyle;
+  aodColor?: string;
   asset?: string;
-  fit?: "cover";
+  fit?: "cover" | "contain";
   crop?: number[];
   font?: "round" | "square";
-  format?: "HH:mm" | "dd";
+  format?: "HH:mm" | "HH:mm:ss" | "hh:mm" | "dd" | "MM-dd" | "EEE dd";
   color?: string;
+  unit?: "hour" | "minute" | "second";
+  length?: number;
+  width?: number;
+  pivotRadius?: number;
+  binding?: MetricBinding;
+  template?: string;
+  fallback?: FallbackBinding;
+  radius?: number;
+  stroke?: number;
+  startAngle?: number;
+  sweepAngle?: number;
+  trackColor?: string;
+  goal?: number;
 }
 export interface Design {
   schemaVersion: number;
   profileVersion: number;
   target: string;
   theme?: string;
+  aod?: AodConfig;
   layers: Layer[];
+}
+export interface Build {
+  id: string;
+  revision: string;
+  target_format: string;
+  signing_mode: string;
+  state: string;
+  package_name: string;
+  version_name: string;
+  version_code: number;
+  validation_token: string;
+  diagnostics: {
+    error?: string;
+    errors?: string[];
+    warnings?: string[];
+    validator_errors?: string[];
+    license_errors?: string[];
+    aod_on_pixel_ratio?: number;
+    release_error?: string;
+    [key: string]: unknown;
+  };
+  compiler_version: string;
+  artifact: string | null;
+  release: string | null;
+  created: string;
+  finished_at: string | null;
 }
 export interface Draft {
   id: string;
@@ -137,7 +197,14 @@ export const themes: Record<string, string> = {
   ink: "Ink",
 };
 export const layerName = (l: Layer) =>
-  ({ time: "Time", date: "Date", image: "Background" })[l.type];
+  ({
+    time: "Time",
+    date: "Date",
+    image: "Background",
+    hand: "Hand",
+    metric: "Metric",
+    arc: "Arc",
+  })[l.type];
 export async function waitJob(job: Job) {
   for (let i = 0; i < 40 && ["queued", "running"].includes(job.state); i++) {
     await new Promise((r) => setTimeout(r, Math.min(2000 + 1000 * i, 10000)));

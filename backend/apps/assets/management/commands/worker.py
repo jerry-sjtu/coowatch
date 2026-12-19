@@ -3,6 +3,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
 from threading import Event, current_thread, main_thread
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connections
 
@@ -13,20 +14,29 @@ QUEUES = {
     "uploads": process_one,
     "generation": partial(work, ("preview", "upscale")),
     "checks": partial(work, ("check",)),
+    "compile": partial(work, ("compile",)),
 }
+
+
+def _has_active_transaction():
+    return any(
+        conn.in_atomic_block for conn in connections.all(initialized_only=True)
+    )
 
 
 def consume(take, once, stop):
     try:
         while not stop.is_set():
-            close_old_connections()
+            if not _has_active_transaction():
+                close_old_connections()
             worked = take()
             if once:
                 return
             if not worked:
                 stop.wait(1)
     finally:
-        connections.close_all()
+        if not _has_active_transaction():
+            connections.close_all()
 
 
 class Command(BaseCommand):
@@ -48,11 +58,13 @@ class Command(BaseCommand):
                     previous[sig] = signal.signal(sig, shutdown)
             if queue != "all":
                 return consume(QUEUES[queue], once, stop)
-            with ThreadPoolExecutor(max_workers=len(QUEUES)) as pool:
-                tasks = [
-                    pool.submit(consume, take, once, stop)
-                    for take in QUEUES.values()
-                ]
+            selected = [
+                take
+                for name, take in QUEUES.items()
+                if name != "compile" or settings.COMPILER_ENABLED
+            ]
+            with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+                tasks = [pool.submit(consume, take, once, stop) for take in selected]
                 try:
                     if not once:
                         wait(tasks, return_when=FIRST_COMPLETED)

@@ -1,19 +1,28 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import {
   api,
   ApiError,
+  buildDownloadUrl,
+  createBuild,
+  listBuilds,
+  type BuildSigningMode,
+  type BuildTargetFormat,
   type Project,
   type Platform,
   type Release,
 } from "../api";
 import {
+  type Build,
   type Draft,
   type Studio,
   type Thread,
   type Design,
   type Version,
   type Layer,
+  type AodStyle,
+  type MetricBinding,
+  type FallbackBinding,
   clone,
   themes,
   layerName,
@@ -48,13 +57,24 @@ const tab = ref("Design"),
   notice = ref(""),
   busy = ref(false);
 const owner = props.project.role === "owner",
-  apple = props.platform === "apple";
+  apple = props.platform === "apple",
+  wearos = props.platform === "wearos";
 const active = ref("clock"),
   clock = ref("08:08"),
   day = ref("28"),
   dim = ref(false),
   mask = ref(true),
+  aod = ref(false),
   zoom = ref(100);
+const isV2 = computed(() => draft.value?.cff.schemaVersion === 2);
+const maxLayers = computed(() => (isV2.value ? 16 : 12));
+const builds = ref<Build[]>([]);
+const building = ref(false);
+const buildVersion = ref("");
+let lastAutoBuildVersion = "";
+const buildError = ref("");
+let buildPollTimer = 0;
+let unmounted = false;
 const note = ref(""),
   minutes = ref(0),
   recipient = ref(""),
@@ -69,6 +89,18 @@ const layer = computed(() =>
   draft.value?.cff.layers.find((l) => l.id === active.value),
 );
 const head = computed(() => data.value?.current ?? undefined);
+watch(
+  () => head.value?.seq,
+  (seq) => {
+    if (!seq) return;
+    const suggested = `1.0.${seq}`;
+    if (!buildVersion.value || buildVersion.value === lastAutoBuildVersion) {
+      buildVersion.value = suggested;
+      lastAutoBuildVersion = suggested;
+    }
+  },
+  { immediate: true },
+);
 const target = computed(
   () => data.value?.history.find((r) => r.id === selected.value) ?? head.value,
 );
@@ -106,11 +138,81 @@ function edit(apply: () => void, group = false) {
   changed();
   notice.value = "";
 }
+function syncActive() {
+  const layers = draft.value?.cff.layers ?? [];
+  if (!layers.some((l) => l.id === active.value)) {
+    active.value = layers.find((l) => l.id === "clock")?.id ?? layers[0]?.id ?? "";
+  }
+}
 function undo() {
   const prev = stack.value.pop();
   if (prev && draft.value) {
     Object.assign(draft.value, prev);
+    syncActive();
     changed();
+  }
+}
+async function loadBuilds() {
+  if (!wearos || unmounted) return;
+  try {
+    const result = await listBuilds(props.project.id, "wearos");
+    if (unmounted) return;
+    builds.value = result;
+    scheduleBuildPoll();
+  } catch {
+    // Compiler endpoint may be unavailable in non-compiler environments.
+  }
+}
+function scheduleBuildPoll() {
+  clearTimeout(buildPollTimer);
+  if (!wearos || unmounted) return;
+  if (builds.value.some((b) => b.state === "queued" || b.state === "running")) {
+    buildPollTimer = window.setTimeout(async () => {
+      if (unmounted) return;
+      const prevIds = new Set(
+        builds.value
+          .filter((b) => b.state === "queued" || b.state === "running")
+          .map((b) => b.id),
+      );
+      await loadBuilds();
+      if (unmounted) return;
+      const finishedRelease = builds.value.some(
+        (b) => prevIds.has(b.id) && b.state === "done" && b.release,
+      );
+      if (finishedRelease) {
+        emit("sync");
+        await refresh().catch(() => {});
+      }
+    }, 3000);
+  }
+}
+async function triggerBuild(
+  target_format: BuildTargetFormat,
+  signing_mode: BuildSigningMode,
+  register_release: boolean,
+) {
+  if (!head.value || building.value || unmounted) return;
+  building.value = true;
+  buildError.value = "";
+  try {
+    const version_name =
+      buildVersion.value.trim() || `1.0.${head.value.seq}`;
+    const created = await createBuild(props.project.id, {
+      revision: head.value.id,
+      target_format,
+      signing_mode,
+      target_devices: ["wearos-round-450"],
+      version_name,
+      version_code: head.value.seq,
+      register_release,
+    });
+    if (unmounted) return;
+    builds.value = [created, ...builds.value.filter((b) => b.id !== created.id)];
+    scheduleBuildPoll();
+  } catch (e) {
+    if (!unmounted) buildError.value = (e as Error).message;
+  } finally {
+    building.value = false;
   }
 }
 async function run(action: () => Promise<void>) {
@@ -130,9 +232,21 @@ async function run(action: () => Promise<void>) {
     busy.value = false;
   }
 }
-onMounted(() => run(() => refresh(true)));
+onMounted(async () => {
+  await run(() => refresh(true));
+  if (unmounted) return;
+  syncActive();
+  await loadBuilds();
+});
+onUnmounted(() => {
+  unmounted = true;
+  clearTimeout(buildPollTimer);
+});
 function value(e: Event) {
   return (e.target as HTMLInputElement).value;
+}
+function checked(e: Event) {
+  return (e.target as HTMLInputElement).checked;
 }
 function move(id: string, p: number[]) {
   const item = draft.value?.cff.layers.find((l) => l.id === id);
@@ -141,14 +255,42 @@ function move(id: string, p: number[]) {
 }
 function update(key: keyof Layer, val: unknown) {
   const l = layer.value;
-  if (l) edit(() => Object.assign(l, { [key]: val }), true);
+  if (!l) return;
+  edit(() => {
+    if (val === undefined) delete (l as unknown as Record<string, unknown>)[key];
+    else Object.assign(l, { [key]: val });
+  }, true);
+}
+function updateAod(
+  key: "enabled" | "maxOnPixelRatio" | "dimColor" | "pixelShift",
+  val: unknown,
+) {
+  if (!draft.value) return;
+  edit(() => {
+    draft.value!.cff.aod ??= {
+      enabled: true,
+      maxOnPixelRatio: 0.1,
+      dimColor: "#8A8A8A",
+      pixelShift: true,
+    };
+    Object.assign(draft.value!.cff.aod, { [key]: val });
+  }, true);
+}
+function removeLayer(id: string) {
+  if (!draft.value) return;
+  edit(() => {
+    const remaining = draft.value!.cff.layers.filter((l) => l.id !== id);
+    draft.value!.cff.layers = remaining;
+    active.value =
+      remaining.find((l) => l.id === "clock")?.id ?? remaining[0]?.id ?? "";
+  });
 }
 function insert(asset: string) {
-  if (draft.value!.cff.layers.length >= 12) {
-    error.value = "Maximum 12 layers supported";
+  if (draft.value!.cff.layers.length >= maxLayers.value) {
+    error.value = `Maximum ${maxLayers.value} layers supported`;
     return;
   }
-  const id = "img" + crypto.randomUUID();
+  const id = "img" + crypto.randomUUID().slice(0, 12);
   edit(() => {
     const layers = draft.value!.cff.layers;
     layers.splice(layers.filter((l) => l.type === "image").length, 0, {
@@ -163,6 +305,78 @@ function insert(asset: string) {
     active.value = id;
   });
 }
+function addLayer(kind: "time" | "date" | "hand" | "metric" | "arc") {
+  if (!draft.value || !isV2.value) return;
+  if (draft.value.cff.layers.length >= maxLayers.value) {
+    error.value = `Maximum ${maxLayers.value} layers supported`;
+    return;
+  }
+  const id = kind + "_" + crypto.randomUUID().slice(0, 8);
+  const presets: Record<typeof kind, Layer> = {
+    time: {
+      id,
+      type: "time",
+      anchor: [0.5, 0.34],
+      size: 0.17,
+      color: "#FFFFFF",
+      font: "round",
+      format: "HH:mm",
+      aodVisible: true,
+      aodStyle: "outline",
+    },
+    date: {
+      id,
+      type: "date",
+      anchor: [0.5, 0.53],
+      size: 0.07,
+      color: "#FFFFFF",
+      font: "round",
+      format: "dd",
+      aodVisible: true,
+    },
+    hand: {
+      id,
+      type: "hand",
+      anchor: [0.5, 0.5],
+      unit: "hour",
+      length: 0.28,
+      width: 0.02,
+      pivotRadius: 0.025,
+      color: "#FFFFFF",
+      aodVisible: true,
+      aodStyle: "outline",
+    },
+    metric: {
+      id,
+      type: "metric",
+      anchor: [0.5, 0.72],
+      binding: "heart_rate",
+      size: 0.06,
+      color: "#FF6B6B",
+      font: "round",
+      template: "{value} BPM",
+      fallback: "steps",
+      aodVisible: false,
+    },
+    arc: {
+      id,
+      type: "arc",
+      anchor: [0.5, 0.5],
+      binding: "battery_pct",
+      radius: 0.45,
+      stroke: 0.025,
+      startAngle: -135,
+      sweepAngle: 270,
+      color: "#4ADE80",
+      trackColor: "#1F2937",
+      aodVisible: false,
+    },
+  };
+  edit(() => {
+    draft.value!.cff.layers.push(presets[kind]);
+    active.value = id;
+  });
+}
 function crop(index: number, num: number) {
   const c = [...layer.value!.crop!];
   c[index] = num;
@@ -174,7 +388,13 @@ function shift(dir: number) {
   const layers = draft.value!.cff.layers,
     i = layers.findIndex((l) => l.id === active.value),
     j = i + dir;
-  if (!layers[j] || layers[j].locked || layers[j].type !== "image") return;
+  if (
+    !layers[j] ||
+    layers[j].locked ||
+    (!isV2.value && layers[j].type !== "image") ||
+    (apple && layers[j].id === "clock")
+  )
+    return;
   edit(() => {
     layers.splice(j, 0, ...layers.splice(i, 1));
   });
@@ -184,13 +404,31 @@ function restore(r: Version) {
     draft.value!.cff = clone(r.cff);
     draft.value!.base = r.id;
     draft.value!.source = null;
+    syncActive();
   });
   tab.value = "Design";
+}
+function platformLabel(target?: string) {
+  if (!target) return "Other";
+  if (target.startsWith("apple")) return "Apple";
+  if (target.startsWith("wearos")) return "Wear OS";
+  return "Huawei";
+}
+function layerIcon(type: Layer["type"]) {
+  return {
+    image: "▧",
+    time: "◷",
+    date: "▣",
+    hand: "⌖",
+    metric: "♡",
+    arc: "◔",
+  }[type];
 }
 function copyOther() {
   const other = data.value!.other!;
   if (other.cff.layers.some(restricted)) {
-    error.value = "Background contains a non-remixable asset and cannot be reused across platforms";
+    error.value =
+      "Background contains a non-remixable asset and cannot be reused across platforms";
     return;
   }
   const lost = other.cff.layers
@@ -198,18 +436,30 @@ function copyOther() {
     .map(layerName);
   if (
     !confirm(
-      "Reuse images and theme from the other platform. These fields will be reset for this platform: " + lost.join(", "),
+      `Reuse images and theme from ${platformLabel(other.cff.target)}. These fields will be reset for this platform: ${lost.join(", ")}`,
     )
   )
     return;
   edit(() => {
     const d = clone(data.value!.template);
     d.theme = other.cff.theme;
-    d.layers.unshift(
-      ...clone(other.cff.layers.filter((l) => l.type === "image")),
-    );
+    const copiedImages = clone(
+      other.cff.layers.filter((l) => l.type === "image"),
+    ).map((img) => {
+      if (d.schemaVersion === 1) {
+        delete img.aodVisible;
+        delete img.aodStyle;
+        delete img.aodColor;
+        img.fit = "cover";
+      }
+      return img;
+    });
+    const limit = d.schemaVersion === 2 ? 16 : 12;
+    const room = Math.max(0, limit - d.layers.length);
+    d.layers.unshift(...copiedImages.slice(0, room));
     draft.value!.cff = d;
     draft.value!.source = other.id;
+    syncActive();
   });
 }
 function submit(asProposal: boolean) {
@@ -230,6 +480,7 @@ function submit(asProposal: boolean) {
     minutes.value = 0;
     stack.value = [];
     await refresh();
+    syncActive();
     notice.value = asProposal
       ? "Proposal submitted; awaiting owner merge"
       : "Saved mainline version";
@@ -361,6 +612,8 @@ function diff(before?: Design, after?: Design) {
       JSON.stringify(after.layers.find((l) => l.id === k)),
   );
   if (before.theme !== after.theme) changed.push("Theme");
+  if (JSON.stringify(before.aod) !== JSON.stringify(after.aod))
+    changed.push("AOD");
   if (
     before.layers.map((l) => l.id).join() !==
     after.layers.map((l) => l.id).join()
@@ -407,12 +660,12 @@ function diff(before?: Design, after?: Design) {
         <p>Differences · {{ diff(cloud.cff, draft.cff) }}. Choose which draft to keep editing.</p>
         <div class="pair compare">
           <div>
-            <Face :design="draft.cff" /><button @click="resolve(true)">
+            <Face :design="draft.cff" /><button @click="resolve(true); syncActive()">
               Save local draft to cloud
             </button>
           </div>
           <div>
-            <Face :design="cloud.cff" /><button @click="resolve(false)">
+            <Face :design="cloud.cff" /><button @click="resolve(false); syncActive()">
               Use cloud draft
             </button>
           </div>
@@ -440,9 +693,25 @@ function diff(before?: Design, after?: Design) {
             </button>
           </div>
           <button v-if="data.other" @click="copyOther">
-            Reuse {{ apple ? "Huawei" : "Apple" }} Background
+            Reuse {{ platformLabel(data.other.cff.target) }} Background
           </button>
-          <h3>Layers</h3>
+          <h3>Layers ({{ draft.cff.layers.length }} / {{ maxLayers }})</h3>
+          <div v-if="isV2" class="chips">
+            <button
+              v-for="[kind, lbl] in [
+                ['time', '+ Time'],
+                ['date', '+ Date'],
+                ['hand', '+ Hand'],
+                ['metric', '+ Metric'],
+                ['arc', '+ Arc'],
+              ] as const"
+              :key="kind"
+              :disabled="draft.cff.layers.length >= maxLayers"
+              @click="addLayer(kind)"
+            >
+              {{ lbl }}
+            </button>
+          </div>
           <button
             v-for="l in [...draft.cff.layers].reverse()"
             :key="l.id"
@@ -450,12 +719,45 @@ function diff(before?: Design, after?: Design) {
             :aria-pressed="l.id === active"
             @click="active = l.id"
           >
-            <span
-              >{{
-                l.type === "image" ? "▧" : l.type === "time" ? "◷" : "▣"
-              }} {{ layerName(l) }}</span
-            ><small>{{ l.locked ? "Locked" : l.id.slice(0, 7) }}</small>
+            <span>{{ layerIcon(l.type) }} {{ layerName(l) }}</span>
+            <small>{{ l.locked ? "Locked" : l.id.slice(0, 10) }}</small>
           </button>
+          <template v-if="isV2 && draft.cff.aod">
+            <h3>AOD Policy</h3>
+            <label class="check"
+              ><input
+                type="checkbox"
+                :checked="draft.cff.aod.enabled"
+                @change="updateAod('enabled', checked($event))"
+              />AOD Enabled</label
+            >
+            <label
+              >Max On-Pixel Ratio ·
+              {{ Math.round((draft.cff.aod.maxOnPixelRatio ?? 0.1) * 100) }}%
+              <input
+                type="range"
+                min="0.01"
+                max="0.25"
+                step="0.01"
+                :value="draft.cff.aod.maxOnPixelRatio ?? 0.1"
+                @input="updateAod('maxOnPixelRatio', Number(value($event)))"
+            /></label>
+            <div class="pair">
+              <label
+                >Dim Color<input
+                  type="color"
+                  :value="draft.cff.aod.dimColor || '#8A8A8A'"
+                  @input="updateAod('dimColor', value($event))"
+              /></label>
+              <label class="check"
+                ><input
+                  type="checkbox"
+                  :checked="draft.cff.aod.pixelShift ?? true"
+                  @change="updateAod('pixelShift', checked($event))"
+                />Pixel Shift</label
+              >
+            </div>
+          </template>
           <Materials
             :project="project.id"
             :user="user"
@@ -470,7 +772,8 @@ function diff(before?: Design, after?: Design) {
             <button @click="undo" :disabled="!stack.length || busy || conflict">
               ↶ Undo</button
             ><button @click="mask = !mask" :aria-pressed="mask">Mask</button
-            ><button @click="dim = !dim" :aria-pressed="dim">Dim</button>
+            ><button @click="dim = !dim" :aria-pressed="dim">Dim</button
+            ><button @click="aod = !aod" :aria-pressed="aod">AOD</button>
           </nav>
           <div class="surface">
             <div
@@ -485,6 +788,7 @@ function diff(before?: Design, after?: Design) {
                 :selected="active"
                 :dim="dim"
                 :mask="mask"
+                :aod="aod"
                 editable
                 @select="active = $event"
                 @move="move"
@@ -496,6 +800,7 @@ function diff(before?: Design, after?: Design) {
               <option>08:08</option>
               <option>11:11</option>
               <option>23:59</option>
+              <option v-if="isV2">08:08:35</option>
             </select>
             <select aria-label="Date preview" v-model="day">
               <option>28</option>
@@ -513,9 +818,13 @@ function diff(before?: Design, after?: Design) {
           </nav>
           <small
             >{{
-              apple ? "Apple Photos Base · System time read-only" : "Huawei Round · 466 × 466"
+              apple
+                ? "Apple Photos Base · System time read-only"
+                : wearos
+                  ? "Wear OS Round · 450 × 450"
+                  : "Huawei Round · 466 × 466"
             }}
-            · Simulated preview</small
+            · {{ aod ? "AOD preview" : "Simulated preview" }}</small
           >
         </section>
         <aside class="box">
@@ -531,14 +840,7 @@ function diff(before?: Design, after?: Design) {
             </div>
             <div v-if="restricted(layer)">
               This asset does not allow remixing.<button
-                @click="
-                  edit(() => {
-                    draft!.cff.layers = draft!.cff.layers.filter(
-                      (l) => l.id !== active,
-                    );
-                    active = 'clock';
-                  })
-                "
+                @click="removeLayer(active)"
               >
                 Remove Asset
               </button>
@@ -566,15 +868,37 @@ function diff(before?: Design, after?: Design) {
                 Center Horizontally
               </button>
               <label
+                v-if="
+                  layer.type === 'image' ||
+                  layer.type === 'time' ||
+                  layer.type === 'date' ||
+                  layer.type === 'metric'
+                "
                 >Size<input
                   type="range"
                   min=".03"
                   :max="layer.type === 'image' ? 2 : 0.4"
                   step=".005"
-                  :value="layer.size"
+                  :value="
+                    layer.size ??
+                    (layer.type === 'image'
+                      ? 1
+                      : layer.type === 'time'
+                        ? 0.17
+                        : 0.07)
+                  "
                   @input="update('size', Number(value($event)))"
               /></label>
               <template v-if="layer.type === 'image'">
+                <label v-if="isV2"
+                  >Fit<select
+                    :value="layer.fit || 'cover'"
+                    @change="update('fit', value($event))"
+                  >
+                    <option value="cover">Cover</option>
+                    <option value="contain">Contain</option>
+                  </select></label
+                >
                 <label v-for="(n, i) in layer.crop" :key="i"
                   >{{ ["Left crop", "Top crop", "Crop width", "Crop height"][i] }} ·
                   {{ Math.round(n * 100) }}%<input
@@ -589,26 +913,34 @@ function diff(before?: Design, after?: Design) {
                 <nav>
                   <button @click="shift(1)">Move Up</button
                   ><button @click="shift(-1)">Move Down</button
-                  ><button
-                    @click="
-                      edit(() => {
-                        draft!.cff.layers = draft!.cff.layers.filter(
-                          (l) => l.id !== active,
-                        );
-                        active = 'clock';
-                      })
-                    "
-                  >
-                    Remove
-                  </button>
+                  ><button @click="removeLayer(active)">Remove</button>
                 </nav>
               </template>
-              <template v-else>
+              <template
+                v-else-if="layer.type === 'time' || layer.type === 'date'"
+              >
+                <label v-if="isV2"
+                  >Format<select
+                    :value="layer.format || (layer.type === 'time' ? 'HH:mm' : 'dd')"
+                    @change="update('format', value($event))"
+                  >
+                    <template v-if="layer.type === 'time'">
+                      <option value="HH:mm">24h (HH:mm)</option>
+                      <option value="HH:mm:ss">24h + Sec (HH:mm:ss)</option>
+                      <option value="hh:mm">12h (hh:mm)</option>
+                    </template>
+                    <template v-else>
+                      <option value="dd">Day (dd)</option>
+                      <option value="MM-dd">Month-Day (MM-dd)</option>
+                      <option value="EEE dd">Weekday + Day (EEE dd)</option>
+                    </template>
+                  </select></label
+                >
                 <div class="pair">
                   <label
                     >Color<input
                       type="color"
-                      :value="layer.color"
+                      :value="layer.color || '#FFFFFF'"
                       @input="update('color', value($event))"
                   /></label>
                   <label
@@ -621,6 +953,271 @@ function diff(before?: Design, after?: Design) {
                     </select></label
                   >
                 </div>
+              </template>
+              <template v-else-if="layer.type === 'hand'">
+                <div class="pair">
+                  <label
+                    >Unit<select
+                      :value="layer.unit || 'hour'"
+                      @change="update('unit', value($event))"
+                    >
+                      <option value="hour">Hour</option>
+                      <option value="minute">Minute</option>
+                      <option value="second">Second</option>
+                    </select></label
+                  >
+                  <label
+                    >Color<input
+                      type="color"
+                      :value="layer.color || '#FFFFFF'"
+                      @input="update('color', value($event))"
+                  /></label>
+                </div>
+                <label
+                  >Length · {{ Math.round((layer.length ?? 0.3) * 100) }}%
+                  <input
+                    type="range"
+                    min="0.05"
+                    max="0.5"
+                    step="0.005"
+                    :value="layer.length ?? 0.3"
+                    @input="update('length', Number(value($event)))"
+                /></label>
+                <label
+                  >Width · {{ ((layer.width ?? 0.02) * 100).toFixed(1) }}%
+                  <input
+                    type="range"
+                    min="0.005"
+                    max="0.1"
+                    step="0.002"
+                    :value="layer.width ?? 0.02"
+                    @input="update('width', Number(value($event)))"
+                /></label>
+                <label
+                  >Pivot Radius ·
+                  {{ ((layer.pivotRadius ?? 0) * 100).toFixed(1) }}%
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.08"
+                    step="0.002"
+                    :value="layer.pivotRadius ?? 0"
+                    @input="update('pivotRadius', Number(value($event)))"
+                /></label>
+              </template>
+              <template v-else-if="layer.type === 'metric'">
+                <label
+                  >Binding<select
+                    :value="layer.binding || 'battery_pct'"
+                    @change="
+                      update('binding', value($event) as MetricBinding)
+                    "
+                  >
+                    <option value="battery_pct">Battery %</option>
+                    <option value="steps">Steps</option>
+                    <option value="heart_rate">Heart Rate</option>
+                    <option value="calories">Calories</option>
+                    <option value="weather_temp">Weather Temp</option>
+                    <option value="body_battery">Body Battery</option>
+                  </select></label
+                >
+                <label
+                  >Template<input
+                    maxlength="32"
+                    placeholder="{value}"
+                    :value="layer.template ?? ''"
+                    @input="
+                      update('template', value($event) || undefined)
+                    "
+                /></label>
+                <label
+                  >Fallback<select
+                    :value="layer.fallback || 'none'"
+                    @change="
+                      update('fallback', value($event) as FallbackBinding)
+                    "
+                  >
+                    <option value="none">None</option>
+                    <option value="battery_pct">Battery %</option>
+                    <option value="steps">Steps</option>
+                    <option value="heart_rate">Heart Rate</option>
+                    <option value="calories">Calories</option>
+                  </select></label
+                >
+                <div class="pair">
+                  <label
+                    >Color<input
+                      type="color"
+                      :value="layer.color || '#FFFFFF'"
+                      @input="update('color', value($event))"
+                  /></label>
+                  <label
+                    >Digit Style<select
+                      :value="layer.font || 'round'"
+                      @change="update('font', value($event))"
+                    >
+                      <option value="round">Rounded</option>
+                      <option value="square">Square</option>
+                    </select></label
+                  >
+                </div>
+              </template>
+              <template v-else-if="layer.type === 'arc'">
+                <label
+                  >Binding<select
+                    :value="layer.binding || 'battery_pct'"
+                    @change="
+                      update('binding', value($event) as MetricBinding)
+                    "
+                  >
+                    <option value="battery_pct">Battery %</option>
+                    <option value="steps">Steps</option>
+                    <option value="heart_rate">Heart Rate</option>
+                    <option value="calories">Calories</option>
+                  </select></label
+                >
+                <label
+                  >Radius · {{ Math.round((layer.radius ?? 0.45) * 100) }}%
+                  <input
+                    type="range"
+                    min="0.05"
+                    max="0.5"
+                    step="0.005"
+                    :value="layer.radius ?? 0.45"
+                    @input="update('radius', Number(value($event)))"
+                /></label>
+                <label
+                  >Stroke · {{ ((layer.stroke ?? 0.025) * 100).toFixed(1) }}%
+                  <input
+                    type="range"
+                    min="0.005"
+                    max="0.1"
+                    step="0.002"
+                    :value="layer.stroke ?? 0.025"
+                    @input="update('stroke', Number(value($event)))"
+                /></label>
+                <div class="pair">
+                  <label
+                    >Start Angle<input
+                      type="number"
+                      min="-360"
+                      max="360"
+                      :value="layer.startAngle ?? -135"
+                      @input="
+                        update(
+                          'startAngle',
+                          Math.max(-360, Math.min(360, Number(value($event)) || 0)),
+                        )
+                      "
+                  /></label>
+                  <label
+                    >Sweep Angle<input
+                      type="number"
+                      min="-360"
+                      max="360"
+                      :value="layer.sweepAngle ?? 270"
+                      @input="
+                        update(
+                          'sweepAngle',
+                          Math.max(-360, Math.min(360, Number(value($event)) || 0)),
+                        )
+                      "
+                  /></label>
+                </div>
+                <div class="pair">
+                  <label
+                    >Goal<input
+                      type="number"
+                      min="1"
+                      placeholder="Auto"
+                      :value="layer.goal ?? ''"
+                      @input="
+                        update(
+                          'goal',
+                          Number(value($event)) >= 1
+                            ? Number(value($event))
+                            : undefined,
+                        )
+                      "
+                  /></label>
+                  <label
+                    >Fallback<select
+                      :value="layer.fallback || 'none'"
+                      @change="
+                        update('fallback', value($event) as FallbackBinding)
+                      "
+                    >
+                      <option value="none">None</option>
+                      <option value="battery_pct">Battery %</option>
+                      <option value="steps">Steps</option>
+                      <option value="heart_rate">Heart Rate</option>
+                      <option value="calories">Calories</option>
+                    </select></label
+                  >
+                </div>
+                <div class="pair">
+                  <label
+                    >Color<input
+                      type="color"
+                      :value="layer.color || '#4ADE80'"
+                      @input="update('color', value($event))"
+                  /></label>
+                  <label
+                    >Track Color<input
+                      type="color"
+                      :value="layer.trackColor || '#1F2937'"
+                      @input="update('trackColor', value($event))"
+                  /></label>
+                </div>
+              </template>
+              <template v-if="isV2">
+                <div class="pair">
+                  <label class="check"
+                    ><input
+                      type="checkbox"
+                      :checked="!!layer.aodVisible"
+                      @change="update('aodVisible', checked($event))"
+                    />Visible in AOD</label
+                  >
+                  <label
+                    >AOD Style<select
+                      :value="layer.aodStyle || 'keep'"
+                      @change="update('aodStyle', value($event) as AodStyle)"
+                    >
+                      <option value="keep">Keep</option>
+                      <option value="dim">Dim</option>
+                      <option value="outline">Outline</option>
+                      <option value="hide">Hide</option>
+                    </select></label
+                  >
+                </div>
+                <div class="pair">
+                  <label class="check"
+                    ><input
+                      type="checkbox"
+                      :checked="!!layer.aodColor"
+                      @change="
+                        update(
+                          'aodColor',
+                          checked($event)
+                            ? draft!.cff.aod?.dimColor || '#8A8A8A'
+                            : undefined,
+                        )
+                      "
+                    />Custom AOD Color</label
+                  >
+                  <label v-if="layer.aodColor"
+                    >AOD Color<input
+                      type="color"
+                      :value="layer.aodColor"
+                      @input="update('aodColor', value($event))"
+                  /></label>
+                </div>
+                <nav v-if="layer.type !== 'image' && !(apple && layer.id === 'clock')">
+                  <button @click="shift(1)">Move Up</button
+                  ><button @click="shift(-1)">Move Down</button
+                  ><button @click="removeLayer(active)">Remove</button>
+                </nav>
               </template>
             </fieldset>
           </template>
@@ -648,6 +1245,92 @@ function diff(before?: Design, after?: Design) {
           <button v-if="head" :disabled="!synced || busy" @click="submit(true)">
             Submit Proposal
           </button>
+          <template v-if="wearos">
+            <h3>Wear OS Cloud Build</h3>
+            <p v-if="buildError" role="alert">{{ buildError }}</p>
+            <small v-if="!head"
+              >Save a mainline version first to trigger a Wear OS build.</small
+            >
+            <template v-else>
+              <label
+                >Build Version<input
+                  v-model="buildVersion"
+                  maxlength="40"
+                  :placeholder="'1.0.' + head.seq"
+              /></label>
+              <button
+                :disabled="!synced || busy || building"
+                @click="triggerBuild('wearos_wff_apk', 'debug', false)"
+              >
+                {{ building ? "Queueing…" : "Build Debug .apk" }}
+              </button>
+              <template v-if="owner">
+                <button
+                  class="primary"
+                  :disabled="!synced || busy || building"
+                  @click="triggerBuild('wearos_wff_aab', 'platform_store', true)"
+                >
+                  Build Signed .aab (Store)
+                </button>
+                <button
+                  :disabled="!synced || busy || building"
+                  @click="triggerBuild('wearos_wff_apk', 'platform_push', true)"
+                >
+                  Build Signed .apk (Push)
+                </button>
+              </template>
+            </template>
+            <div v-for="b in builds" :key="b.id" class="build-card">
+              <div class="row">
+                <strong>{{ b.version_name || "Build" }} · {{ b.state }}</strong>
+                <small>{{ b.signing_mode }} · {{ b.target_format }}</small>
+              </div>
+              <small v-if="b.compiler_version"
+                >Compiler {{ b.compiler_version }}</small
+              >
+              <small
+                v-if="typeof b.diagnostics?.aod_on_pixel_ratio === 'number'"
+                >AOD On-Pixel Ratio ·
+                {{ (b.diagnostics.aod_on_pixel_ratio * 100).toFixed(1) }}%</small
+              >
+              <p
+                v-if="b.diagnostics?.error"
+                role="alert"
+              >
+                {{ b.diagnostics.error }}
+              </p>
+              <p
+                v-for="(w, wi) in b.diagnostics?.warnings || []"
+                :key="'w-' + wi"
+              >
+                Warning: {{ w }}
+              </p>
+              <p
+                v-for="(err, ei) in [
+                  ...(b.diagnostics?.errors || []),
+                  ...(b.diagnostics?.validator_errors || []),
+                  ...(b.diagnostics?.license_errors || []),
+                  ...(b.diagnostics?.release_error
+                    ? [b.diagnostics.release_error]
+                    : []),
+                ]"
+                :key="'e-' + ei"
+                role="alert"
+              >
+                {{ err }}
+              </p>
+              <a
+                v-if="b.artifact && (b.signing_mode === 'debug' || owner)"
+                :href="buildDownloadUrl(b.id)"
+                >Download
+                {{ b.target_format === "wearos_wff_aab" ? ".aab" : ".apk" }}</a
+              >
+              <details v-if="b.validation_token">
+                <summary>Validation Token</summary>
+                <code>{{ b.validation_token }}</code>
+              </details>
+            </div>
+          </template>
         </aside>
       </section>
       <section v-if="tab === 'Versions & Collaboration'" class="collab">

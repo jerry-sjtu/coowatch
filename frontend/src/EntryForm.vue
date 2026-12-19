@@ -13,6 +13,7 @@ const dialog = ref<HTMLDialogElement>();
 const progress = ref(""),
   error = ref("");
 const apple = props.platform === "apple";
+const wearos = props.platform === "wearos";
 const isPackage = props.mode === "register";
 const key = crypto.randomUUID();
 const binding = props.head;
@@ -41,14 +42,18 @@ async function save(event: Event) {
       cached = { file, id };
     }
     let path = "releases";
-    if (isPackage)
+    if (isPackage) {
+      if (wearos) {
+        if (!String(data.publisher || "").trim()) data.publisher = "Coowatch";
+        if (!String(data.region || "").trim()) data.region = "GLOBAL";
+      }
       Object.assign(data, {
         project: props.project.id,
         platform: props.platform,
         artifact: cached.id,
         revision: binding?.id ?? null,
       });
-    else {
+    } else {
       path += "/" + props.release!.id;
       if (props.mode === "test") {
         path += "/tests";
@@ -96,7 +101,7 @@ async function save(event: Event) {
         </button>
       </div>
       <p>
-        {{ apple ? "Apple Watch" : "Huawei Watch" }} ·
+        {{ apple ? "Apple Watch" : wearos ? "Wear OS" : "Huawei Watch" }} ·
         {{ release ? release.name + " / " + release.version : project.name }}
       </p>
       <fieldset :disabled="!!progress">
@@ -134,6 +139,22 @@ async function save(event: Event) {
                 maxlength="300"
             /></label>
           </template>
+          <template v-else-if="wearos">
+            <label
+              >Publisher<input
+                name="publisher"
+                value="Coowatch"
+                placeholder="Coowatch"
+                maxlength="100"
+            /></label>
+            <label
+              >Region<input
+                name="region"
+                value="GLOBAL"
+                placeholder="GLOBAL"
+                maxlength="64"
+            /></label>
+          </template>
           <template v-else>
             <label
               >Publisher<input name="publisher" required maxlength="100"
@@ -141,12 +162,14 @@ async function save(event: Event) {
             <label>Region<input name="region" required maxlength="64" /></label>
           </template>
           <label class="wide"
-            >Package · {{ apple ? ".watchface" : ".hwt" }}, max 32 MB
+            >Package ·
+            {{ apple ? ".watchface" : wearos ? ".apk / .aab" : ".hwt" }}, max 32
+            MB
             <input
               name="file"
               type="file"
               required
-              :accept="apple ? '.watchface' : '.hwt'"
+              :accept="apple ? '.watchface' : wearos ? '.apk,.aab' : '.hwt'"
           /></label>
           <small class="wide"
             >Registered packages cannot be replaced. Use a new version number and re-test for updates.</small

@@ -207,3 +207,45 @@ class SecurityAndLoggingTests(SimpleTestCase):
         self.assertNotIn("state=xyz", joined)
         self.assertNotIn("excsecret", joined)
         self.assertNotIn("excstate", joined)
+
+
+class DemoLoginTests(TestCase):
+    @override_settings(DEBUG=True, DEMO_LOGIN=False)
+    def test_demo_login_disabled_when_flag_off(self):
+        self.assertFalse(self.client.get("/api/v1/me").json()["demo"])
+        self.assertEqual(
+            self.client.post("/auth/demo", {"role": "owner"}).status_code, 404
+        )
+
+    @override_settings(DEBUG=False, DEMO_LOGIN=True)
+    def test_demo_login_disabled_when_debug_off(self):
+        self.assertFalse(self.client.get("/api/v1/me").json()["demo"])
+        self.assertEqual(
+            self.client.post("/auth/demo", {"role": "owner"}).status_code, 404
+        )
+
+    @override_settings(DEBUG=True, DEMO_LOGIN=True)
+    def test_demo_login_roles(self):
+        self.assertTrue(self.client.get("/api/v1/me").json()["demo"])
+        self.assertEqual(
+            self.client.post("/auth/demo", {"role": "unknown"}).status_code, 404
+        )
+        for role, expected_name, expect_staff, expect_project in (
+            ("owner", "Demo Owner", False, True),
+            ("collaborator", "Demo Collaborator", False, True),
+            ("reviewer", "Demo Reviewer", True, False),
+        ):
+            self.client.logout()
+            response = self.client.post("/auth/demo", {"role": role})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.url, "/")
+            me = self.client.get("/api/v1/me").json()["user"]
+            self.assertIsNotNone(me)
+            self.assertEqual(me["name"], expected_name)
+            self.assertEqual(me["staff"], expect_staff)
+            self.assertEqual(bool(me["projects"]), expect_project)
+        reviewer = User.objects.get(first_name="Demo Reviewer")
+        self.assertTrue(reviewer.has_perm("catalog.verify_submission"))
+        self.assertTrue(reviewer.has_perm("finance.review_batch"))
+        self.assertTrue(reviewer.has_perm("finance.confirm_platform"))
+        self.assertEqual(settings.SECURE_REFERRER_POLICY, "same-origin")
