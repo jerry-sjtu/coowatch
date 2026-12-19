@@ -112,7 +112,9 @@
         { "$ref": "#/definitions/layerV2Date" },
         { "$ref": "#/definitions/layerV2Hand" },
         { "$ref": "#/definitions/layerV2Metric" },
-        { "$ref": "#/definitions/layerV2Arc" }
+        { "$ref": "#/definitions/layerV2Arc" },
+        { "$ref": "#/definitions/layerV2Complication" },
+        { "$ref": "#/definitions/layerV2Animation" }
       ]
     },
     "layerV2Image": {
@@ -207,6 +209,12 @@
         "color": { "$ref": "#/definitions/hexColor" },
         "font": { "$ref": "#/definitions/fontStyle" },
         "template": { "type": "string", "maxLength": 32 },
+        "expression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_+\\-*/%().,\\s]+$"
+        },
         "fallback": {
           "enum": ["battery_pct", "steps", "heart_rate", "calories", "none"]
         }
@@ -234,9 +242,72 @@
         "color": { "$ref": "#/definitions/hexColor" },
         "trackColor": { "$ref": "#/definitions/hexColor" },
         "goal": { "type": "number", "minimum": 1 },
+        "expression": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_+\\-*/%().,\\s]+$"
+        },
         "fallback": {
           "enum": ["battery_pct", "steps", "heart_rate", "calories", "none"]
         }
+      }
+    },
+    "layerV2Complication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "slotType", "supportedTypes", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "complication" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "slotId": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "slotType": {
+          "enum": ["SHORT_TEXT", "LONG_TEXT", "RANGED_VALUE", "SMALL_IMAGE", "MONOCHROMATIC_IMAGE"]
+        },
+        "supportedTypes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "enum": ["SHORT_TEXT", "LONG_TEXT", "RANGED_VALUE", "SMALL_IMAGE", "MONOCHROMATIC_IMAGE", "EMPTY"]
+          }
+        },
+        "defaultProvider": {
+          "enum": ["BATTERY", "STEP_COUNT", "HEART_RATE", "DATE", "NEXT_EVENT", "WEATHER", "EMPTY"]
+        },
+        "size": { "type": "number", "minimum": 0.05, "maximum": 0.45 },
+        "color": { "$ref": "#/definitions/hexColor" },
+        "backgroundColor": { "$ref": "#/definitions/hexColor" },
+        "label": { "type": "string", "maxLength": 24 }
+      }
+    },
+    "layerV2Animation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "anchor", "frames", "fps"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "animation" },
+        "anchor": { "$ref": "#/definitions/anchor" },
+        "locked": { "type": "boolean" },
+        "aodVisible": { "type": "boolean" },
+        "aodStyle": { "$ref": "#/definitions/aodStyle" },
+        "aodColor": { "$ref": "#/definitions/hexColor" },
+        "frames": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": { "$ref": "#/definitions/uuid" }
+        },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "loop": { "type": "boolean" },
+        "size": { "type": "number", "minimum": 0.03, "maximum": 1.5 },
+        "fit": { "enum": ["cover", "contain"] }
       }
     }
   }

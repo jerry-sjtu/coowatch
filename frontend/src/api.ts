@@ -1,4 +1,10 @@
-import type { Build, DeriveResult } from "./studio/types";
+import type {
+  Build,
+  CompilerDevicesResponse,
+  DeriveResult,
+  MasterSyncApplyResult,
+  MasterSyncPreview,
+} from "./studio/types";
 export type Platform = "huawei" | "apple" | "wearos" | "garmin";
 export type BuildTargetFormat =
   | "wearos_wff_apk"
@@ -95,7 +101,30 @@ interface Entry {
   created: string;
   author: string;
 }
-interface Test extends Entry {
+export interface BatchDeviceOverride {
+  device: string;
+  watch_os?: string;
+  phone_os?: string;
+  result?: string;
+  notes?: string;
+  photo?: string;
+}
+export interface BatchDeviceTestPayload {
+  photo: string;
+  watch_os: string;
+  phone_os?: string;
+  result: string;
+  notes: string;
+  tested_at: string;
+  devices: (string | BatchDeviceOverride)[];
+}
+export interface BatchDeviceTestResponse {
+  batch_id: string;
+  count: number;
+  tests: Test[];
+  digest: string;
+}
+export interface Test extends Entry {
   device: string;
   watch_os: string;
   phone_os: string;
@@ -103,6 +132,7 @@ interface Test extends Entry {
   notes: string;
   photo: string;
   tested_at: string;
+  batch_id?: string | null;
 }
 interface Trial extends Entry {
   qualification: string;
@@ -169,15 +199,17 @@ export async function api<T>(
   if (r.ok && r.status === 204) return undefined as T;
   const payload = await r.json().catch(() => null);
   if (!r.ok || !payload) {
-    const detail = payload?.details;
+    const detail = payload?.details as Record<string, unknown> | undefined;
     throw new ApiError(
       r.status,
       detail &&
-        !detail.current_head &&
+        !("current_head" in detail) &&
         !detail.detail &&
         Object.keys(detail).length
         ? Object.values(detail).flat().join(" ")
         : payload?.message || "Request failed; please refresh and try again",
+      payload?.code,
+      detail,
     );
   }
   if (payload.csrf) csrf = payload.csrf;
@@ -225,6 +257,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
+    public details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -264,6 +298,55 @@ export function deriveGarmin(
     key,
   );
 }
+
+export function previewMasterSync(
+  projectId: string,
+  targetPlatform: Platform,
+  sourcePlatform: Platform,
+  choices: Record<string, string> = {},
+) {
+  return api<MasterSyncPreview>(
+    "projects/" + projectId + "/studio/" + targetPlatform + "/sync/preview",
+    { source_platform: sourcePlatform, choices },
+  );
+}
+
+export function applyMasterSync(
+  projectId: string,
+  targetPlatform: Platform,
+  payload: {
+    source_platform: Platform;
+    expected_head?: string | null;
+    choices?: Record<string, string>;
+    note?: string;
+  },
+  key?: string,
+) {
+  return api<MasterSyncApplyResult>(
+    "projects/" + projectId + "/studio/" + targetPlatform + "/sync",
+    payload,
+    key,
+  );
+}
+
+export function recordBatchDeviceTests(
+  releaseId: string,
+  payload: BatchDeviceTestPayload,
+  key?: string,
+) {
+  return api<BatchDeviceTestResponse>(
+    "releases/" + releaseId + "/tests/batch",
+    payload,
+    key,
+  );
+}
+
+export function getCompilerDevices() {
+  return api<CompilerDevicesResponse>("compiler/devices");
+}
+
+export const exportRevisionUrl = (revisionId: string) =>
+  "/api/v1/revisions/" + revisionId + "/export";
 
 export function listImports() {
   return api<ImportsResponse>("imports");

@@ -6,6 +6,8 @@ import {
   buildDownloadUrl,
   createBuild,
   deriveGarmin,
+  exportRevisionUrl,
+  getCompilerDevices,
   listBuilds,
   type BuildSigningMode,
   type BuildTargetFormat,
@@ -24,13 +26,21 @@ import {
   type AodStyle,
   type MetricBinding,
   type FallbackBinding,
+  type ComplicationProvider,
+  type ComplicationSlotType,
+  type ComplicationSupportedType,
+  type GarminDeviceInfo,
+  type MasterSyncApplyResult,
   clone,
   themes,
   layerName,
 } from "./types";
+import { validateExpression } from "./expr";
 import { useDraft } from "./drafts";
 import Face from "./Face.vue";
+import MasterSync from "./MasterSync.vue";
 import Materials from "./Materials.vue";
+import MultiPreview from "./MultiPreview.vue";
 import Signing from "./Signing.vue";
 const props = defineProps<{
   user: string;
@@ -59,9 +69,13 @@ const tab = ref("Design"),
   busy = ref(false);
 const owner = props.project.role === "owner",
   apple = props.platform === "apple",
+  huawei = props.platform === "huawei",
   wearos = props.platform === "wearos",
   garmin = props.platform === "garmin",
+  closedOs = apple || huawei,
   cloudBuildEnabled = wearos || garmin;
+const garminDevices = ref<Record<string, GarminDeviceInfo>>({});
+const selectedGarminPrgDevice = ref("fenix847mm");
 const active = ref("clock"),
   clock = ref("08:08"),
   day = ref("28"),
@@ -113,12 +127,15 @@ const proposal = computed(() =>
 );
 const base = computed(() => proposal.value?.base);
 function restricted(l?: Layer) {
-  return !!(
-    l?.asset &&
-    (data.value?.restricted.includes(l.asset) ||
-      data.value?.assets.some(
-        (a) => a.id === l.asset && a.license?.remix === false,
-      ))
+  if (!l) return false;
+  const ids = [
+    ...(l.asset ? [l.asset] : []),
+    ...(l.frames || []),
+  ];
+  return ids.some(
+    (id) =>
+      data.value?.restricted.includes(id) ||
+      data.value?.assets.some((a) => a.id === id && a.license?.remix === false),
   );
 }
 const muted = computed(
@@ -190,6 +207,21 @@ function scheduleBuildPoll() {
     }, 3000);
   }
 }
+async function loadGarminDevices() {
+  if (!garmin || unmounted) return;
+  try {
+    const res = await getCompilerDevices();
+    if (!unmounted && res.garmin_devices) {
+      garminDevices.value = res.garmin_devices;
+      if (!res.garmin_devices[selectedGarminPrgDevice.value]) {
+        const first = Object.keys(res.garmin_devices)[0];
+        if (first) selectedGarminPrgDevice.value = first;
+      }
+    }
+  } catch {
+    // Compiler devices endpoint optional in minimal setups.
+  }
+}
 async function triggerBuild(
   target_format: BuildTargetFormat,
   signing_mode: BuildSigningMode,
@@ -205,7 +237,11 @@ async function triggerBuild(
       revision: head.value.id,
       target_format,
       signing_mode,
-      ...(wearos ? { target_devices: ["wearos-round-450"] } : {}),
+      ...(wearos
+        ? { target_devices: ["wearos-round-450"] }
+        : target_format === "garmin_prg"
+          ? { target_devices: [selectedGarminPrgDevice.value] }
+          : {}),
       version_name,
       version_code: head.value.seq,
       register_release,
@@ -240,7 +276,7 @@ onMounted(async () => {
   await run(() => refresh(true));
   if (unmounted) return;
   syncActive();
-  await loadBuilds();
+  await Promise.all([loadBuilds(), loadGarminDevices()]);
 });
 onUnmounted(() => {
   unmounted = true;
@@ -309,13 +345,40 @@ function insert(asset: string) {
     active.value = id;
   });
 }
-function addLayer(kind: "time" | "date" | "hand" | "metric" | "arc") {
+const remixableAssets = computed(() =>
+  (data.value?.assets ?? []).filter(
+    (a) => !(a.license?.remix === false && a.user !== props.user),
+  ),
+);
+function addLayer(
+  kind:
+    | "time"
+    | "date"
+    | "hand"
+    | "metric"
+    | "arc"
+    | "complication"
+    | "animation",
+) {
   if (!draft.value || !isV2.value) return;
   if (draft.value.cff.layers.length >= maxLayers.value) {
     error.value = `Maximum ${maxLayers.value} layers supported`;
     return;
   }
+  const availableAssets = remixableAssets.value;
+  if (kind === "animation" && !availableAssets.length) {
+    error.value =
+      "Upload or generate at least 1 remixable artwork asset before adding an animation layer.";
+    return;
+  }
   const id = kind + "_" + crypto.randomUUID().slice(0, 8);
+  const usedSlots = new Set(
+    draft.value.cff.layers
+      .filter((l) => l.type === "complication" && typeof l.slotId === "number")
+      .map((l) => l.slotId!),
+  );
+  let nextSlotId = 0;
+  while (usedSlots.has(nextSlotId) && nextSlotId < 8) nextSlotId++;
   const presets: Record<typeof kind, Layer> = {
     time: {
       id,
@@ -375,11 +438,101 @@ function addLayer(kind: "time" | "date" | "hand" | "metric" | "arc") {
       trackColor: "#1F2937",
       aodVisible: false,
     },
+    complication: {
+      id,
+      type: "complication",
+      anchor: [0.5, 0.74],
+      slotId: nextSlotId,
+      slotType: "SHORT_TEXT",
+      supportedTypes: ["SHORT_TEXT", "RANGED_VALUE"],
+      defaultProvider: "STEP_COUNT",
+      size: 0.18,
+      color: "#FFFFFF",
+      backgroundColor: "#1F2937",
+      label: "STEP",
+      aodVisible: true,
+      aodStyle: "dim",
+    },
+    animation: {
+      id,
+      type: "animation",
+      anchor: [0.5, 0.5],
+      frames:
+        availableAssets.length >= 2
+          ? [availableAssets[0].id, availableAssets[1].id]
+          : availableAssets.length === 1
+            ? [availableAssets[0].id, availableAssets[0].id]
+            : [],
+      fps: 4,
+      loop: true,
+      size: 0.3,
+      fit: "contain",
+      aodVisible: false,
+      aodStyle: "hide",
+    },
   };
   edit(() => {
     draft.value!.cff.layers.push(presets[kind]);
     active.value = id;
   });
+}
+const expressionValidation = computed(() => {
+  const expr = layer.value?.expression;
+  if (!expr) return { valid: true };
+  return validateExpression(expr);
+});
+function toggleSupportedType(st: ComplicationSupportedType, isChecked: boolean) {
+  const l = layer.value;
+  if (!l || l.type !== "complication") return;
+  const current = [...(l.supportedTypes || [l.slotType || "SHORT_TEXT"])];
+  if (isChecked) {
+    if (!current.includes(st) && current.length < 5) {
+      update("supportedTypes", [...current, st]);
+    }
+  } else if (current.length > 1) {
+    update(
+      "supportedTypes",
+      current.filter((item) => item !== st),
+    );
+  }
+}
+function updateAnimationFrame(index: number, assetId: string) {
+  const l = layer.value;
+  if (!l || l.type !== "animation") return;
+  const next = [...(l.frames || [])];
+  next[index] = assetId;
+  update("frames", next);
+}
+function addAnimationFrame() {
+  const l = layer.value;
+  const available = remixableAssets.value;
+  if (!l || l.type !== "animation" || !available.length) return;
+  const current = l.frames || [];
+  if (current.length >= 8) return;
+  const nextId = available[current.length % available.length].id;
+  update("frames", [...current, nextId]);
+}
+function removeAnimationFrame(index: number) {
+  const l = layer.value;
+  if (!l || l.type !== "animation") return;
+  const current = l.frames || [];
+  if (current.length <= 2) return;
+  update(
+    "frames",
+    current.filter((_, idx) => idx !== index),
+  );
+}
+async function onMasterSynced(result: MasterSyncApplyResult) {
+  if (result.draft) {
+    draft.value = result.draft;
+    cloud.value = clone(result.draft);
+  }
+  stack.value = [];
+  deriveWarnings.value = result.warnings || [];
+  await refresh();
+  syncActive();
+  emit("sync");
+  notice.value = `Synced mainline v${result.revision.seq} (${result.changed_layers.length} changed, ${result.preserved_overrides.length} preserved)`;
 }
 function crop(index: number, num: number) {
   const c = [...layer.value!.crop!];
@@ -453,6 +606,8 @@ function layerIcon(type: Layer["type"]) {
     hand: "⌖",
     metric: "♡",
     arc: "◔",
+    complication: "◈",
+    animation: "▶",
   }[type];
 }
 function copyOther() {
@@ -658,7 +813,13 @@ function diff(before?: Design, after?: Design) {
     <div class="row toolbar">
       <nav>
         <button
-          v-for="t in ['Design', 'Versions & Collaboration', 'Preflight & Sign-off']"
+          v-for="t in [
+            'Design',
+            'Multi-OS Preview',
+            'Master Sync',
+            'Versions & Collaboration',
+            'Preflight & Sign-off',
+          ]"
           :key="t"
           :aria-pressed="tab === t"
           @click="tab = t"
@@ -750,6 +911,8 @@ function diff(before?: Design, after?: Design) {
                 ['hand', '+ Hand'],
                 ['metric', '+ Metric'],
                 ['arc', '+ Arc'],
+                ['complication', '+ Complication'],
+                ['animation', '+ Animation'],
               ] as const"
               :key="kind"
               :disabled="draft.cff.layers.length >= maxLayers"
@@ -920,20 +1083,34 @@ function diff(before?: Design, after?: Design) {
                   layer.type === 'image' ||
                   layer.type === 'time' ||
                   layer.type === 'date' ||
-                  layer.type === 'metric'
+                  layer.type === 'metric' ||
+                  layer.type === 'complication' ||
+                  layer.type === 'animation'
                 "
                 >Size<input
                   type="range"
-                  min=".03"
-                  :max="layer.type === 'image' ? 2 : 0.4"
+                  :min="layer.type === 'complication' ? 0.05 : 0.03"
+                  :max="
+                    layer.type === 'image'
+                      ? 2
+                      : layer.type === 'animation'
+                        ? 1.5
+                        : layer.type === 'complication'
+                          ? 0.45
+                          : 0.4
+                  "
                   step=".005"
                   :value="
                     layer.size ??
                     (layer.type === 'image'
                       ? 1
-                      : layer.type === 'time'
-                        ? 0.17
-                        : 0.07)
+                      : layer.type === 'animation'
+                        ? 0.3
+                        : layer.type === 'complication'
+                          ? 0.18
+                          : layer.type === 'time'
+                            ? 0.17
+                            : 0.07)
                   "
                   @input="update('size', Number(value($event)))"
               /></label>
@@ -1092,6 +1269,20 @@ function diff(before?: Design, after?: Design) {
                     <option value="calories">Calories</option>
                   </select></label
                 >
+                <label
+                  >Expression (optional)<input
+                    maxlength="64"
+                    placeholder="e.g. clamp(steps / 100, 0, 100)"
+                    :value="layer.expression ?? ''"
+                    @input="
+                      update('expression', value($event) || undefined)
+                    "
+                /></label>
+                <small
+                  v-if="layer.expression && !expressionValidation.valid"
+                  role="alert"
+                  >{{ expressionValidation.error }}</small
+                >
                 <div class="pair">
                   <label
                     >Color<input
@@ -1108,6 +1299,183 @@ function diff(before?: Design, after?: Design) {
                       <option value="square">Square</option>
                     </select></label
                   >
+                </div>
+              </template>
+              <template v-else-if="layer.type === 'complication'">
+                <div class="pair">
+                  <label
+                    >Slot ID (0–8)<input
+                      type="number"
+                      min="0"
+                      max="8"
+                      step="1"
+                      :value="layer.slotId ?? 0"
+                      @input="
+                        update(
+                          'slotId',
+                          Math.max(0, Math.min(8, Math.round(Number(value($event)) || 0))),
+                        )
+                      "
+                  /></label>
+                  <label
+                    >Slot Type<select
+                      :value="layer.slotType || 'SHORT_TEXT'"
+                      @change="
+                        update('slotType', value($event) as ComplicationSlotType)
+                      "
+                    >
+                      <option value="SHORT_TEXT">Short Text</option>
+                      <option value="LONG_TEXT">Long Text</option>
+                      <option value="RANGED_VALUE">Ranged Value</option>
+                      <option value="SMALL_IMAGE">Small Image</option>
+                      <option value="MONOCHROMATIC_IMAGE">Mono Image</option>
+                    </select></label
+                  >
+                </div>
+                <label
+                  >Default Provider<select
+                    :value="layer.defaultProvider || 'STEP_COUNT'"
+                    @change="
+                      update(
+                        'defaultProvider',
+                        value($event) as ComplicationProvider,
+                      )
+                    "
+                  >
+                    <option value="STEP_COUNT">Step Count</option>
+                    <option value="BATTERY">Watch Battery</option>
+                    <option value="HEART_RATE">Heart Rate</option>
+                    <option value="DATE">Date</option>
+                    <option value="NEXT_EVENT">Next Event</option>
+                    <option value="WEATHER">Weather</option>
+                    <option value="EMPTY">Empty</option>
+                  </select></label
+                >
+                <div class="supported-types">
+                  <small>Supported Types (1–5)</small>
+                  <div class="chips">
+                    <label
+                      v-for="st in [
+                        'SHORT_TEXT',
+                        'LONG_TEXT',
+                        'RANGED_VALUE',
+                        'SMALL_IMAGE',
+                        'MONOCHROMATIC_IMAGE',
+                        'EMPTY',
+                      ] as const"
+                      :key="st"
+                      class="check"
+                    >
+                      <input
+                        type="checkbox"
+                        :checked="(layer.supportedTypes || []).includes(st)"
+                        :disabled="
+                          ((layer.supportedTypes || []).includes(st) &&
+                            (layer.supportedTypes || []).length <= 1) ||
+                          (!(layer.supportedTypes || []).includes(st) &&
+                            (layer.supportedTypes || []).length >= 5)
+                        "
+                        @change="toggleSupportedType(st, checked($event))"
+                      />
+                      {{ st }}
+                    </label>
+                  </div>
+                </div>
+                <label
+                  >Preview Label<input
+                    maxlength="24"
+                    placeholder="Optional label"
+                    :value="layer.label ?? ''"
+                    @input="update('label', value($event) || undefined)"
+                /></label>
+                <div class="pair">
+                  <label
+                    >Color<input
+                      type="color"
+                      :value="layer.color || '#FFFFFF'"
+                      @input="update('color', value($event))"
+                  /></label>
+                  <label
+                    >Background<input
+                      type="color"
+                      :value="layer.backgroundColor || '#1F2937'"
+                      @input="update('backgroundColor', value($event))"
+                  /></label>
+                </div>
+              </template>
+              <template v-else-if="layer.type === 'animation'">
+                <div class="pair">
+                  <label
+                    >FPS · {{ layer.fps ?? 4 }}
+                    <input
+                      type="range"
+                      min="1"
+                      max="12"
+                      step="1"
+                      :value="layer.fps ?? 4"
+                      @input="update('fps', Number(value($event)))"
+                  /></label>
+                  <label
+                    >Fit<select
+                      :value="layer.fit || 'contain'"
+                      @change="update('fit', value($event))"
+                    >
+                      <option value="contain">Contain</option>
+                      <option value="cover">Cover</option>
+                    </select></label
+                  >
+                </div>
+                <label class="check"
+                  ><input
+                    type="checkbox"
+                    :checked="layer.loop ?? true"
+                    @change="update('loop', checked($event))"
+                  />Loop Animation</label
+                >
+                <div class="frames-list">
+                  <div class="row">
+                    <small>Frames ({{ (layer.frames || []).length }} / 8)</small>
+                    <button
+                      type="button"
+                      :disabled="
+                        (layer.frames || []).length >= 8 || !remixableAssets.length
+                      "
+                      @click="addAnimationFrame"
+                    >
+                      + Frame
+                    </button>
+                  </div>
+                  <div
+                    v-for="(fid, fIdx) in layer.frames || []"
+                    :key="'frame-' + fIdx"
+                    class="row"
+                  >
+                    <select
+                      :value="fid"
+                      @change="updateAnimationFrame(fIdx, value($event))"
+                    >
+                      <option
+                        v-for="a in data.assets"
+                        :key="a.id"
+                        :value="a.id"
+                        :disabled="a.license?.remix === false && a.user !== user"
+                      >
+                        {{ a.author }} · {{ a.id.slice(0, 8)
+                        }}{{
+                          a.license?.remix === false && a.user !== user
+                            ? " (No remix)"
+                            : ""
+                        }}
+                      </option>
+                    </select>
+                    <button
+                      type="button"
+                      :disabled="(layer.frames || []).length <= 2"
+                      @click="removeAnimationFrame(fIdx)"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
               </template>
               <template v-else-if="layer.type === 'arc'">
@@ -1217,6 +1585,20 @@ function diff(before?: Design, after?: Design) {
                       @input="update('trackColor', value($event))"
                   /></label>
                 </div>
+                <label
+                  >Expression (optional)<input
+                    maxlength="64"
+                    placeholder="e.g. min(steps, 10000)"
+                    :value="layer.expression ?? ''"
+                    @input="
+                      update('expression', value($event) || undefined)
+                    "
+                /></label>
+                <small
+                  v-if="layer.expression && !expressionValidation.valid"
+                  role="alert"
+                  >{{ expressionValidation.error }}</small
+                >
               </template>
               <template v-if="isV2">
                 <div class="pair">
@@ -1293,6 +1675,12 @@ function diff(before?: Design, after?: Design) {
           <button v-if="head" :disabled="!synced || busy" @click="submit(true)">
             Submit Proposal
           </button>
+          <a
+            v-if="closedOs && owner && head"
+            class="export-link"
+            :href="exportRevisionUrl(head.id)"
+            >Export Production Project (.zip) ↓</a
+          >
           <template v-if="wearos || garmin">
             <h3>
               {{ garmin ? "Garmin Connect IQ Cloud Build" : "Wear OS Cloud Build" }}
@@ -1333,6 +1721,18 @@ function diff(before?: Design, after?: Design) {
                 </template>
               </template>
               <template v-else>
+                <label v-if="Object.keys(garminDevices).length"
+                  >Debug .prg Target Device<select v-model="selectedGarminPrgDevice">
+                    <option
+                      v-for="(dev, devId) in garminDevices"
+                      :key="devId"
+                      :value="devId"
+                    >
+                      {{ dev.name }} ({{ dev.bucket
+                      }}{{ dev.screen_type === "mip" ? ", MIP" : "" }})
+                    </option>
+                  </select></label
+                >
                 <button
                   :disabled="!synced || busy || building"
                   @click="triggerBuild('garmin_prg', 'debug', false)"
@@ -1380,7 +1780,11 @@ function diff(before?: Design, after?: Design) {
                   v-for="(dev, devId) in b.diagnostics.devices"
                   :key="devId"
                 >
-                  {{ devId }} · {{ dev.bucket }} ·
+                  {{ devId }} · {{ dev.bucket
+                  }}{{ dev.screen_type ? " · " + dev.screen_type.toUpperCase() : ""
+                  }}{{
+                    dev.palette_colors ? ` (${dev.palette_colors}c)` : ""
+                  }}{{ dev.low_memory_mode ? " [Low-Mem]" : "" }} ·
                   {{ Math.round(dev.estimated_bytes / 1024) }} /
                   {{ Math.round(dev.limit_bytes / 1024) }} KB ({{
                     (dev.ratio * 100).toFixed(1)
@@ -1435,6 +1839,25 @@ function diff(before?: Design, after?: Design) {
           </template>
         </aside>
       </section>
+      <MultiPreview
+        v-if="tab === 'Multi-OS Preview'"
+        :design="draft.cff"
+        v-model:clock="clock"
+        v-model:day="day"
+        v-model:aod="aod"
+        v-model:dim="dim"
+        :mask="mask"
+      />
+      <MasterSync
+        v-if="tab === 'Master Sync'"
+        :project-id="project.id"
+        :platform="platform"
+        :sources="data.sources"
+        :owner="owner"
+        :synced="synced"
+        :current-head-id="data.head"
+        @synced="onMasterSynced"
+      />
       <section v-if="tab === 'Versions & Collaboration'" class="collab">
         <aside class="box">
           <h3>Version History</h3>
@@ -1574,8 +1997,12 @@ function diff(before?: Design, after?: Design) {
             >
               Roll Back &amp; Create Version
             </button>
-            <a v-if="owner" :href="'/api/v1/revisions/' + target.id + '/export'"
-              >Export Production Assets ↓</a
+            <a v-if="owner" :href="exportRevisionUrl(target.id)"
+              >{{
+                closedOs
+                  ? "Export Production Project (.zip) ↓"
+                  : "Export Production Assets ↓"
+              }}</a
             >
           </nav>
           <h3>Comments · {{ attach }}</h3>

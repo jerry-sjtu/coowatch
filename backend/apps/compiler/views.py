@@ -19,8 +19,9 @@ from apps.studio.design import forbidden_remix, sha, uid, validate_design
 from apps.studio.models import Revision, Task, Variant
 from config.api import Conflict, membership, validate, write_once
 
-from .garmin import GARMIN_DEVICES
+from .garmin import GARMIN_DEVICES, GARMIN_RESOLUTION_BUCKETS
 from .models import Build
+from .toolchain import detect_toolchains
 from .wearos import sanitize_package_name
 
 
@@ -31,7 +32,7 @@ class BuildRequest(s.Serializer):
         choices=[c[0] for c in Build.SIGNING_CHOICES], default="debug"
     )
     target_devices = s.ListField(
-        child=s.CharField(max_length=48), required=False, max_length=20
+        child=s.CharField(max_length=48), required=False, max_length=32
     )
     version_name = s.CharField(max_length=40, required=False, allow_blank=False)
     version_code = s.IntegerField(min_value=1, max_value=2147483647, required=False)
@@ -266,3 +267,14 @@ def download(request, id):
     response = HttpResponse(data, content_type=mime)
     response["Content-Disposition"] = f'attachment; filename="{slug}-v{ver}.{ext}"'
     return response
+
+
+@api_view(["GET"])
+def devices(request):
+    return Response(
+        {
+            "garmin_devices": GARMIN_DEVICES,
+            "garmin_buckets": GARMIN_RESOLUTION_BUCKETS,
+            "toolchains": detect_toolchains(),
+        }
+    )

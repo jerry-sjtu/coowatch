@@ -1,4 +1,3 @@
-import hashlib
 import io
 import math
 import re
@@ -8,14 +7,19 @@ from pathlib import Path
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
-from apps.studio.render import aod_on_pixel_ratio, backdrop, read_asset
+from apps.studio.render import PALETTES, aod_on_pixel_ratio, backdrop, read_asset
 
+from .expr import compile_expression_garmin, extract_expression_variables
 from .wearos import BuildError, DEFAULT_ARC_GOALS, DEFAULT_METRIC_TEMPLATES, XML_CONTROL_RE
 
 GARMIN_RESOLUTION_BUCKETS = {
     "round-454x454": (454, 454),
     "round-416x416": (416, 416),
     "round-390x390": (390, 390),
+    "round-280x280": (280, 280),
+    "round-260x260": (260, 260),
+    "round-240x240": (240, 240),
+    "round-208x208": (208, 208),
 }
 
 GARMIN_DEVICES = {
@@ -24,6 +28,9 @@ GARMIN_DEVICES = {
         "bucket": "round-454x454",
         "width": 454,
         "height": 454,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 262144,
     },
     "epix2pro47mm": {
@@ -31,6 +38,9 @@ GARMIN_DEVICES = {
         "bucket": "round-454x454",
         "width": 454,
         "height": 454,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "venu3": {
@@ -38,6 +48,9 @@ GARMIN_DEVICES = {
         "bucket": "round-454x454",
         "width": 454,
         "height": 454,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "fr965": {
@@ -45,6 +58,9 @@ GARMIN_DEVICES = {
         "bucket": "round-454x454",
         "width": 454,
         "height": 454,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "fenix843mm": {
@@ -52,6 +68,9 @@ GARMIN_DEVICES = {
         "bucket": "round-416x416",
         "width": 416,
         "height": 416,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 262144,
     },
     "fr265": {
@@ -59,6 +78,9 @@ GARMIN_DEVICES = {
         "bucket": "round-416x416",
         "width": 416,
         "height": 416,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "venu2plus": {
@@ -66,6 +88,9 @@ GARMIN_DEVICES = {
         "bucket": "round-416x416",
         "width": 416,
         "height": 416,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 98304,
     },
     "venu3s": {
@@ -73,6 +98,9 @@ GARMIN_DEVICES = {
         "bucket": "round-390x390",
         "width": 390,
         "height": 390,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "fr265s": {
@@ -80,6 +108,9 @@ GARMIN_DEVICES = {
         "bucket": "round-390x390",
         "width": 390,
         "height": 390,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 131072,
     },
     "fr165": {
@@ -87,7 +118,70 @@ GARMIN_DEVICES = {
         "bucket": "round-390x390",
         "width": 390,
         "height": 390,
+        "screen_type": "amoled",
+        "palette_colors": 64,
+        "dither": False,
         "memory_limit_bytes": 98304,
+    },
+    "fenix7x": {
+        "name": "Garmin fēnix 7X",
+        "bucket": "round-280x280",
+        "width": 280,
+        "height": 280,
+        "screen_type": "mip",
+        "palette_colors": 64,
+        "dither": True,
+        "memory_limit_bytes": 98304,
+    },
+    "fenix7": {
+        "name": "Garmin fēnix 7",
+        "bucket": "round-260x260",
+        "width": 260,
+        "height": 260,
+        "screen_type": "mip",
+        "palette_colors": 64,
+        "dither": True,
+        "memory_limit_bytes": 98304,
+    },
+    "fr955": {
+        "name": "Garmin Forerunner 955",
+        "bucket": "round-260x260",
+        "width": 260,
+        "height": 260,
+        "screen_type": "mip",
+        "palette_colors": 64,
+        "dither": True,
+        "memory_limit_bytes": 98304,
+    },
+    "fr255": {
+        "name": "Garmin Forerunner 255",
+        "bucket": "round-260x260",
+        "width": 260,
+        "height": 260,
+        "screen_type": "mip",
+        "palette_colors": 64,
+        "dither": True,
+        "memory_limit_bytes": 65536,
+    },
+    "fenix7s": {
+        "name": "Garmin fēnix 7S",
+        "bucket": "round-240x240",
+        "width": 240,
+        "height": 240,
+        "screen_type": "mip",
+        "palette_colors": 64,
+        "dither": True,
+        "memory_limit_bytes": 98304,
+    },
+    "fr55": {
+        "name": "Garmin Forerunner 55",
+        "bucket": "round-208x208",
+        "width": 208,
+        "height": 208,
+        "screen_type": "mip",
+        "palette_colors": 16,
+        "dither": True,
+        "memory_limit_bytes": 49152,
     },
 }
 
@@ -101,6 +195,16 @@ METRIC_DEFAULT_GOALS = {
     **DEFAULT_ARC_GOALS,
     "weather_temp": 40,
     "body_battery": 100,
+}
+
+_COMPLICATION_PROVIDER_TO_OPTION = {
+    "BATTERY": (0, "battery_pct"),
+    "STEP_COUNT": (1, "steps"),
+    "HEART_RATE": (2, "heart_rate"),
+    "WEATHER": (3, "weather_temp"),
+    "DATE": (0, "battery_pct"),
+    "NEXT_EVENT": (1, "steps"),
+    "EMPTY": (5, "battery_pct"),
 }
 
 
@@ -142,6 +246,23 @@ def _res_name(idx, layer_id):
     return f"layer_{idx}_{clean}"
 
 
+def _complication_prop_keys(cff):
+    keys = {}
+    used = set()
+    for idx, layer in enumerate(cff.get("layers", [])):
+        if layer.get("type") != "complication":
+            continue
+        clean_id = re.sub(r"[^a-zA-Z0-9_]+", "_", layer["id"]).strip("_") or "slot"
+        suffix = clean_id
+        if suffix in used:
+            suffix = f"{clean_id}_{idx}"
+            while suffix in used:
+                suffix = f"{suffix}_x"
+        used.add(suffix)
+        keys[layer["id"]] = (f"comp_{suffix}", f"CompTitle_{suffix}")
+    return keys
+
+
 def _encode_palette_png(image, *, colors=64):
     clean = image.copy()
     clean.info.clear()
@@ -151,6 +272,61 @@ def _encode_palette_png(image, *, colors=64):
         quantized = clean.convert("RGB").quantize(
             colors=colors, method=Image.Quantize.MEDIANCUT
         )
+    quantized.info.clear()
+    buf = io.BytesIO()
+    quantized.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _mediacut_quantize(rgb: Image.Image, *, colors: int, dither: bool) -> Image.Image:
+    pal_img = rgb.quantize(
+        colors=colors,
+        method=Image.Quantize.MEDIANCUT,
+        dither=Image.Dither.NONE,
+    )
+    if not dither:
+        return pal_img
+    return rgb.quantize(
+        palette=pal_img,
+        dither=Image.Dither.FLOYDSTEINBERG,
+    )
+
+
+def quantize_for_mip(image: Image.Image, *, colors: int = 64, dither: bool = True) -> bytes:
+    """Quantize an image to a 64-color or 16-color MIP palette PNG with optional Floyd-Steinberg dithering."""
+    target_colors = max(2, min(256, int(colors)))
+    clean = image.copy()
+    clean.info.clear()
+
+    if clean.mode == "RGBA":
+        alpha = clean.getchannel("A")
+        min_alpha, _ = alpha.getextrema()
+        if min_alpha < 255:
+            rgb = Image.new("RGB", clean.size, (0, 0, 0))
+            rgb.paste(clean, mask=alpha)
+            q_rgb = _mediacut_quantize(
+                rgb, colors=max(1, target_colors - 1), dither=dither
+            )
+            src_pal = q_rgb.getpalette() or [0, 0, 0]
+            new_pal = [0, 0, 0] + src_pal[: (target_colors - 1) * 3]
+            if len(new_pal) < target_colors * 3:
+                new_pal.extend([0] * (target_colors * 3 - len(new_pal)))
+            out_indices = [
+                0 if a < 128 else (idx + 1)
+                for idx, a in zip(q_rgb.getdata(), alpha.getdata())
+            ]
+            out_img = Image.new("P", clean.size)
+            out_img.putpalette(new_pal)
+            out_img.putdata(out_indices)
+            out_img.info.clear()
+            buf = io.BytesIO()
+            out_img.save(buf, "PNG", optimize=True, transparency=0)
+            return buf.getvalue()
+        clean = clean.convert("RGB")
+    elif clean.mode != "RGB":
+        clean = clean.convert("RGB")
+
+    quantized = _mediacut_quantize(clean, colors=target_colors, dither=dither)
     quantized.info.clear()
     buf = io.BytesIO()
     quantized.save(buf, "PNG", optimize=True)
@@ -170,12 +346,13 @@ def _launcher_icon_png(theme_name):
 
 
 def _canonical_font_size(layer):
-    default_size = 0.17 if layer["type"] == "time" else 0.07
+    if layer["type"] == "time":
+        default_size = 0.17
+    elif layer["type"] == "complication":
+        return round(float(layer.get("size", 0.18)) * 0.28, 6)
+    else:
+        default_size = 0.07
     return round(float(layer.get("size", default_size)), 6)
-
-
-def _font_px(layer, bucket_w):
-    return max(12, round(_canonical_font_size(layer) * bucket_w * 0.85))
 
 
 def _layer_charset(layer):
@@ -198,6 +375,13 @@ def _layer_charset(layer):
         if fb and fb != "none" and not layer.get("template"):
             chars.extend(DEFAULT_METRIC_TEMPLATES.get(fb, "").replace("{value}", ""))
         return "".join(dict.fromkeys(chars))
+    if ltype == "complication":
+        chars = list(
+            "0123456789-.%°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz :"
+        )
+        if layer.get("label"):
+            chars.extend(layer["label"])
+        return "".join(dict.fromkeys(chars))
     return ""
 
 
@@ -206,7 +390,7 @@ def _collect_font_specs(layers, bucket_w):
     specs = {}
     layer_to_font = {}
     for layer in layers:
-        if layer["type"] not in ("time", "date", "metric"):
+        if layer["type"] not in ("time", "date", "metric", "complication"):
             continue
         style = layer.get("font", "round")
         norm_size = _canonical_font_size(layer)
@@ -317,60 +501,124 @@ def _generate_bmfont(font_id, px, chars):
     return fnt_bytes, png_bytes
 
 
-def _build_bucket_resources(cff, assets, bw, bh, raw_asset_cache=None):
-    raw_asset_cache = raw_asset_cache if raw_asset_cache is not None else {}
-    theme_name = cff.get("theme", "tide")
-    theme_png = _encode_palette_png(backdrop(theme_name, bw, bh), colors=64)
+def _render_asset_tile(raw_bytes, crop, fit, target_dim):
+    with Image.open(io.BytesIO(raw_bytes)) as src:
+        src = ImageOps.exif_transpose(src)
+        src.info.clear()
+        iw, ih = src.size
+        cx, cy, cw, ch = crop
+        cropped = src.crop(
+            (
+                math.floor(cx * iw),
+                math.floor(cy * ih),
+                math.ceil((cx + cw) * iw),
+                math.ceil((cy + ch) * ih),
+            )
+        ).convert("RGBA")
+    if fit == "contain":
+        contained = ImageOps.contain(cropped, (target_dim, target_dim))
+        tile = Image.new("RGBA", (target_dim, target_dim), (0, 0, 0, 0))
+        tile.paste(
+            contained,
+            (
+                (target_dim - contained.width) // 2,
+                (target_dim - contained.height) // 2,
+            ),
+            contained,
+        )
+    else:
+        tile = ImageOps.fit(cropped, (target_dim, target_dim))
+    return tile
 
-    drawables = [("theme_backdrop", "theme_backdrop.png", theme_png)]
+
+def _build_bucket_resources(
+    cff,
+    assets,
+    bw,
+    bh,
+    raw_asset_cache=None,
+    *,
+    mip=False,
+    palette_colors=64,
+    dither=False,
+    omit_backdrop=False,
+    disabled_layers=None,
+    static_animations=None,
+):
+    raw_asset_cache = raw_asset_cache if raw_asset_cache is not None else {}
+    disabled_layers = set(disabled_layers or ())
+    static_animations = set(static_animations or ())
+    theme_name = cff.get("theme", "tide")
+
+    def encode_img(img):
+        if mip:
+            return quantize_for_mip(img, colors=palette_colors, dither=dither)
+        return _encode_palette_png(img, colors=palette_colors)
+
+    drawables = []
+    if omit_backdrop:
+        backdrop_bytes = 0
+    else:
+        theme_png = encode_img(backdrop(theme_name, bw, bh))
+        backdrop_bytes = len(theme_png)
+        drawables.append(("theme_backdrop", "theme_backdrop.png", theme_png))
+
     images_meta = []
     layer_resources = {}
 
     for idx, layer in enumerate(cff.get("layers", [])):
-        if layer["type"] != "image":
+        ltype = layer["type"]
+        lid = layer["id"]
+        if lid in disabled_layers:
             continue
-        rname = _res_name(idx, layer["id"])
-        asset = assets[layer["id"]]
-        if asset.public_id not in raw_asset_cache:
-            raw_asset_cache[asset.public_id] = read_asset(asset)
-        raw_bytes = raw_asset_cache[asset.public_id]
-        with Image.open(io.BytesIO(raw_bytes)) as src:
-            src = ImageOps.exif_transpose(src)
-            src.info.clear()
-            iw, ih = src.size
-            cx, cy, cw, ch = layer["crop"]
-            cropped = src.crop(
-                (
-                    math.floor(cx * iw),
-                    math.floor(cy * ih),
-                    math.ceil((cx + cw) * iw),
-                    math.ceil((cy + ch) * ih),
-                )
-            ).convert("RGBA")
-        target_dim = max(1, round(layer.get("size", 1) * bw))
-        if layer.get("fit") == "contain":
-            contained = ImageOps.contain(cropped, (target_dim, target_dim))
-            tile = Image.new("RGBA", (target_dim, target_dim), (0, 0, 0, 0))
-            tile.paste(
-                contained,
-                (
-                    (target_dim - contained.width) // 2,
-                    (target_dim - contained.height) // 2,
-                ),
-                contained,
+        rname = _res_name(idx, lid)
+        if ltype == "image":
+            asset = assets[lid]
+            if asset.public_id not in raw_asset_cache:
+                raw_asset_cache[asset.public_id] = read_asset(asset)
+            target_dim = max(1, round(layer.get("size", 1) * bw))
+            tile = _render_asset_tile(
+                raw_asset_cache[asset.public_id],
+                layer["crop"],
+                layer.get("fit", "cover"),
+                target_dim,
             )
-        else:
-            tile = ImageOps.fit(cropped, (target_dim, target_dim))
-        png_bytes = _encode_palette_png(tile, colors=64)
-        drawables.append((rname, f"{rname}.png", png_bytes))
-        images_meta.append(
-            {
-                "id": layer["id"],
-                "target_dim": target_dim,
-                "png_bytes": len(png_bytes),
-            }
-        )
-        layer_resources[layer["id"]] = rname
+            png_bytes = encode_img(tile)
+            drawables.append((rname, f"{rname}.png", png_bytes))
+            images_meta.append(
+                {
+                    "id": lid,
+                    "target_dim": target_dim,
+                    "png_bytes": len(png_bytes),
+                }
+            )
+            layer_resources[lid] = rname
+        elif ltype == "animation":
+            target_dim = max(1, round(layer.get("size", 0.3) * bw))
+            frame_count = 1 if lid in static_animations else len(layer["frames"])
+            frame_names = []
+            for fi in range(frame_count):
+                asset = assets[f"{lid}#{fi}"]
+                if asset.public_id not in raw_asset_cache:
+                    raw_asset_cache[asset.public_id] = read_asset(asset)
+                tile = _render_asset_tile(
+                    raw_asset_cache[asset.public_id],
+                    [0, 0, 1, 1],
+                    layer.get("fit", "contain"),
+                    target_dim,
+                )
+                png_bytes = encode_img(tile)
+                fname = f"{rname}_f{fi}"
+                drawables.append((fname, f"{fname}.png", png_bytes))
+                images_meta.append(
+                    {
+                        "id": f"{lid}#{fi}",
+                        "target_dim": target_dim,
+                        "png_bytes": len(png_bytes),
+                    }
+                )
+                frame_names.append(fname)
+            layer_resources[lid] = frame_names
 
     font_specs, layer_to_font = _collect_font_specs(cff.get("layers", []), bw)
     fonts_out = []
@@ -389,7 +637,7 @@ def _build_bucket_resources(cff, assets, bw, bh, raw_asset_cache=None):
         )
 
     return {
-        "backdrop_bytes": len(theme_png),
+        "backdrop_bytes": backdrop_bytes,
         "images": images_meta,
         "fonts": fonts_meta,
         "drawables": drawables,
@@ -411,49 +659,209 @@ def _resolve_target_devices(target_devices):
     return devices
 
 
+def _estimate_bytes_for_res(
+    layers, res, bw, bh, *, screen_type="amoled", palette_colors=64, omit_backdrop=False
+):
+    base_vm = 16384 + 512 * len(layers)
+    if screen_type == "mip":
+        if omit_backdrop:
+            backdrop_bytes = 0
+        else:
+            backdrop_factor = 0.15 if palette_colors <= 16 else 0.25
+            backdrop_bytes = max(
+                res["backdrop_bytes"], round(bw * bh * backdrop_factor)
+            )
+        pixel_factor = 0.15 if palette_colors <= 16 else 0.25
+    else:
+        backdrop_bytes = res["backdrop_bytes"]
+        pixel_factor = 0.20
+    image_bytes = sum(
+        max(img["png_bytes"], round(img["target_dim"] * img["target_dim"] * pixel_factor))
+        for img in res["images"]
+    )
+    font_bytes = sum(f["fnt_bytes"] + 2 * f["png_bytes"] for f in res["fonts"])
+    return base_vm + backdrop_bytes + image_bytes + font_bytes
+
+
+def _evaluate_device_profile(cff, assets, dev_id, raw_cache, prebuilt_bucket_res=None):
+    spec = GARMIN_DEVICES[dev_id]
+    bucket = spec["bucket"]
+    bw, bh = GARMIN_RESOLUTION_BUCKETS[bucket]
+    screen_type = spec["screen_type"]
+    palette_colors = spec["palette_colors"]
+    dither = spec["dither"]
+    limit_bytes = spec["memory_limit_bytes"]
+    layers = cff.get("layers", [])
+
+    if prebuilt_bucket_res is not None:
+        base_res = prebuilt_bucket_res
+    else:
+        base_res = _build_bucket_resources(
+            cff,
+            assets,
+            bw,
+            bh,
+            raw_asset_cache=raw_cache,
+            mip=(screen_type == "mip"),
+            palette_colors=palette_colors,
+            dither=dither,
+        )
+
+    low_memory_mode = False
+    omit_backdrop = False
+    disabled_layers = []
+    static_animations = []
+    res = base_res
+    estimated_bytes = _estimate_bytes_for_res(
+        layers,
+        res,
+        bw,
+        bh,
+        screen_type=screen_type,
+        palette_colors=palette_colors,
+        omit_backdrop=False,
+    )
+
+    if screen_type == "mip" and estimated_bytes > GARMIN_MEMORY_WARN_RATIO * limit_bytes:
+        low_memory_mode = True
+        palette_colors = 16
+        dither = True
+        omit_backdrop = True
+        disabled_set = set()
+        static_set = set()
+
+        large_images = [
+            (idx, l)
+            for idx, l in enumerate(layers)
+            if l["type"] == "image" and l.get("size", 1.0) >= 0.6
+        ]
+        large_images.sort(key=lambda pair: (-pair[1].get("size", 1.0), pair[0]))
+
+        small_images = [
+            (idx, l)
+            for idx, l in enumerate(layers)
+            if l["type"] == "image" and l.get("size", 1.0) < 0.6
+        ]
+        small_images.sort(key=lambda pair: (-pair[1].get("size", 1.0), pair[0]))
+
+        anim_layers = [(idx, l) for idx, l in enumerate(layers) if l["type"] == "animation"]
+
+        def recompute():
+            nonlocal res, estimated_bytes
+            res = _build_bucket_resources(
+                cff,
+                assets,
+                bw,
+                bh,
+                raw_asset_cache=raw_cache,
+                mip=True,
+                palette_colors=16,
+                dither=True,
+                omit_backdrop=True,
+                disabled_layers=disabled_set,
+                static_animations=static_set,
+            )
+            estimated_bytes = _estimate_bytes_for_res(
+                layers,
+                res,
+                bw,
+                bh,
+                screen_type="mip",
+                palette_colors=16,
+                omit_backdrop=True,
+            )
+
+        recompute()
+        while estimated_bytes > GARMIN_MEMORY_WARN_RATIO * limit_bytes:
+            progressed = False
+            for _, img_layer in large_images:
+                lid = img_layer["id"]
+                if lid not in disabled_set:
+                    disabled_set.add(lid)
+                    disabled_layers.append(lid)
+                    progressed = True
+                    break
+            if not progressed:
+                for _, anim_layer in anim_layers:
+                    lid = anim_layer["id"]
+                    if lid not in static_set and lid not in disabled_set:
+                        static_set.add(lid)
+                        static_animations.append(lid)
+                        progressed = True
+                        break
+            if not progressed:
+                for _, img_layer in small_images:
+                    lid = img_layer["id"]
+                    if lid not in disabled_set:
+                        disabled_set.add(lid)
+                        disabled_layers.append(lid)
+                        progressed = True
+                        break
+            if not progressed:
+                for _, anim_layer in anim_layers:
+                    lid = anim_layer["id"]
+                    if lid not in disabled_set:
+                        disabled_set.add(lid)
+                        disabled_layers.append(lid)
+                        progressed = True
+                        break
+            if not progressed:
+                break
+            recompute()
+
+    ratio = round(estimated_bytes / limit_bytes, 4)
+    if ratio > GARMIN_MEMORY_ERROR_RATIO:
+        status = "error"
+    elif ratio > GARMIN_MEMORY_WARN_RATIO:
+        status = "warning"
+    else:
+        status = "ok"
+
+    return {
+        "bucket": bucket,
+        "screen_type": screen_type,
+        "palette_colors": palette_colors,
+        "dither": dither,
+        "low_memory_mode": low_memory_mode,
+        "omit_backdrop": omit_backdrop,
+        "disabled_layers": disabled_layers,
+        "static_animations": static_animations,
+        "estimated_bytes": estimated_bytes,
+        "limit_bytes": limit_bytes,
+        "ratio": ratio,
+        "status": status,
+        "_res": res,
+    }
+
+
 def estimate_garmin_memory(revision, assets, target_devices=None, bucket_resources=None):
     devices = _resolve_target_devices(target_devices)
     cff = revision.cff
-    layers = cff.get("layers", [])
-    base_vm = 16384 + 512 * len(layers)
-
-    if bucket_resources is None:
-        bucket_resources = {}
-        raw_cache = {}
-        for dev in devices:
-            bucket = GARMIN_DEVICES[dev]["bucket"]
-            if bucket not in bucket_resources:
-                bw, bh = GARMIN_RESOLUTION_BUCKETS[bucket]
-                bucket_resources[bucket] = _build_bucket_resources(
-                    cff, assets, bw, bh, raw_asset_cache=raw_cache
-                )
+    raw_cache = {}
+    base_cache = dict(bucket_resources) if bucket_resources is not None else {}
 
     result = {}
     for dev in devices:
         spec = GARMIN_DEVICES[dev]
         bucket = spec["bucket"]
-        res = bucket_resources[bucket]
-        backdrop_bytes = res["backdrop_bytes"]
-        image_bytes = sum(
-            max(img["png_bytes"], round(img["target_dim"] * img["target_dim"] * 0.20))
-            for img in res["images"]
+        cache_key = (bucket, spec["screen_type"], spec["palette_colors"], spec["dither"])
+        prebuilt = base_cache.get(bucket) if bucket_resources is not None else base_cache.get(cache_key)
+        profile = _evaluate_device_profile(
+            cff, assets, dev, raw_cache, prebuilt_bucket_res=prebuilt
         )
-        font_bytes = sum(f["fnt_bytes"] + 2 * f["png_bytes"] for f in res["fonts"])
-        estimated_bytes = base_vm + backdrop_bytes + image_bytes + font_bytes
-        limit_bytes = spec["memory_limit_bytes"]
-        ratio = round(estimated_bytes / limit_bytes, 4)
-        if ratio > GARMIN_MEMORY_ERROR_RATIO:
-            status = "error"
-        elif ratio > GARMIN_MEMORY_WARN_RATIO:
-            status = "warning"
-        else:
-            status = "ok"
+        if bucket_resources is None and cache_key not in base_cache and not profile["low_memory_mode"]:
+            base_cache[cache_key] = profile["_res"]
         result[dev] = {
-            "bucket": bucket,
-            "estimated_bytes": estimated_bytes,
-            "limit_bytes": limit_bytes,
-            "ratio": ratio,
-            "status": status,
+            "bucket": profile["bucket"],
+            "screen_type": profile["screen_type"],
+            "palette_colors": profile["palette_colors"],
+            "dither": profile["dither"],
+            "low_memory_mode": profile["low_memory_mode"],
+            "disabled_layers": profile["disabled_layers"],
+            "estimated_bytes": profile["estimated_bytes"],
+            "limit_bytes": profile["limit_bytes"],
+            "ratio": profile["ratio"],
+            "status": profile["status"],
         }
     return result
 
@@ -467,48 +875,157 @@ class GarminCiqEmitter:
             dict.fromkeys(GARMIN_DEVICES[d]["bucket"] for d in target_devices)
         )
         warnings = []
-
-        # 1. Generate per-bucket resources (drawables + subsetted BMFonts)
-        bucket_resources = {}
         raw_cache = {}
-        for bucket in active_buckets:
-            bw, bh = GARMIN_RESOLUTION_BUCKETS[bucket]
-            res_info = _build_bucket_resources(
-                cff, assets, bw, bh, raw_asset_cache=raw_cache
-            )
-            bucket_resources[bucket] = res_info
-            self._write_bucket_dir(out_dir / f"resources-{bucket}", res_info)
 
-        # 2. Base resources (strings + LauncherIcon)
+        # 1. Evaluate per-device profiles (including MIP low-memory mode)
+        profiles = {}
+        standard_bucket_cache = {}
+        for dev in target_devices:
+            spec = GARMIN_DEVICES[dev]
+            b_key = (spec["bucket"], spec["screen_type"], spec["palette_colors"], spec["dither"])
+            prebuilt = standard_bucket_cache.get(b_key)
+            prof = _evaluate_device_profile(
+                cff, assets, dev, raw_cache, prebuilt_bucket_res=prebuilt
+            )
+            if not prof["low_memory_mode"] and b_key not in standard_bucket_cache:
+                standard_bucket_cache[b_key] = prof["_res"]
+            profiles[dev] = prof
+
+        devices_diag = {
+            dev: {
+                "bucket": p["bucket"],
+                "screen_type": p["screen_type"],
+                "palette_colors": p["palette_colors"],
+                "dither": p["dither"],
+                "low_memory_mode": p["low_memory_mode"],
+                "disabled_layers": p["disabled_layers"],
+                "estimated_bytes": p["estimated_bytes"],
+                "limit_bytes": p["limit_bytes"],
+                "ratio": p["ratio"],
+                "status": p["status"],
+            }
+            for dev, p in profiles.items()
+        }
+
+        # 2. Emit per-bucket resource directories (standard + low-memory when needed)
+        lowmem_devs = [d for d, p in profiles.items() if p["low_memory_mode"]]
+        unified_disabled = set()
+        unified_static_anim = set()
+        for d in lowmem_devs:
+            unified_disabled.update(profiles[d]["disabled_layers"])
+            unified_static_anim.update(profiles[d]["static_animations"])
+
+        bucket_has_std = {
+            b: any(
+                GARMIN_DEVICES[d]["bucket"] == b and not profiles[d]["low_memory_mode"]
+                for d in target_devices
+            )
+            for b in active_buckets
+        }
+        bucket_has_low = {
+            b: any(
+                GARMIN_DEVICES[d]["bucket"] == b and profiles[d]["low_memory_mode"]
+                for d in target_devices
+            )
+            for b in active_buckets
+        }
+
+        written_bucket_res = {}
+        dev_resource_dir = {}
+        for dev in target_devices:
+            bucket = GARMIN_DEVICES[dev]["bucket"]
+            is_low = profiles[dev]["low_memory_mode"]
+            if is_low:
+                dir_name = (
+                    f"resources-{bucket}-lowmem"
+                    if bucket_has_std[bucket]
+                    else f"resources-{bucket}"
+                )
+            else:
+                dir_name = f"resources-{bucket}"
+            dev_resource_dir[dev] = dir_name
+            if dir_name not in written_bucket_res:
+                if is_low:
+                    bw, bh = GARMIN_RESOLUTION_BUCKETS[bucket]
+                    res_info = _build_bucket_resources(
+                        cff,
+                        assets,
+                        bw,
+                        bh,
+                        raw_asset_cache=raw_cache,
+                        mip=True,
+                        palette_colors=16,
+                        dither=True,
+                        omit_backdrop=True,
+                        disabled_layers=unified_disabled,
+                        static_animations=unified_static_anim,
+                    )
+                else:
+                    res_info = profiles[dev]["_res"]
+                written_bucket_res[dir_name] = res_info
+                self._write_bucket_dir(out_dir / dir_name, res_info)
+
+        # 3. Base resources (strings, LauncherIcon, and complication settings if present)
         self._write_base_resources(out_dir / "resources", build, cff)
 
-        # 3. manifest.xml & monkey.jungle
+        # 4. manifest.xml & monkey.jungle
         self._write_manifest(out_dir / "manifest.xml", build, cff, target_devices)
-        self._write_monkey_jungle(out_dir / "monkey.jungle", target_devices)
+        self._write_monkey_jungle(
+            out_dir / "monkey.jungle",
+            target_devices,
+            dev_resource_dir,
+            lowmem_devs=set(lowmem_devs),
+        )
 
-        # 4. Monkey C source files
-        ref_bucket = bucket_resources[active_buckets[0]]
+        # 5. Monkey C sources (shared source/ + mutually exclusive source-full/ and source-lowmem/)
+        ref_res = next(iter(written_bucket_res.values()))
+        # Use standard resource map if any standard device exists so all layers are known in source-full
+        full_layer_resources = None
+        for dev in target_devices:
+            if not profiles[dev]["low_memory_mode"]:
+                full_layer_resources = profiles[dev]["_res"]["layer_resources"]
+                break
+        if full_layer_resources is None:
+            bw, bh = GARMIN_RESOLUTION_BUCKETS[active_buckets[0]]
+            full_layer_resources = _build_bucket_resources(
+                cff,
+                assets,
+                bw,
+                bh,
+                raw_asset_cache=raw_cache,
+                mip=(GARMIN_DEVICES[target_devices[0]]["screen_type"] == "mip"),
+                palette_colors=GARMIN_DEVICES[target_devices[0]]["palette_colors"],
+                dither=GARMIN_DEVICES[target_devices[0]]["dither"],
+            )["layer_resources"]
+
         self._write_sources(
-            out_dir / "source",
+            out_dir,
             cff,
             aod_cfg,
-            ref_bucket["layer_resources"],
-            ref_bucket["layer_to_font"],
+            full_layer_resources,
+            ref_res["layer_to_font"],
+            warnings,
+            has_lowmem=bool(lowmem_devs),
+            lowmem_disabled=unified_disabled,
+            lowmem_static_anim=unified_static_anim,
         )
 
-        # 5. Memory budget preflight & AOD lit-pixel ratio check
-        devices_diag = estimate_garmin_memory(
-            revision,
-            assets,
-            target_devices=target_devices,
-            bucket_resources=bucket_resources,
-        )
+        # 6. Memory budget warnings & AOD lit-pixel ratio check
         for dev_id, dev_diag in devices_diag.items():
+            if dev_diag["low_memory_mode"]:
+                warnings.append(
+                    f"Low-memory simplified rendering enabled on {dev_id}: "
+                    f"palette={dev_diag['palette_colors']} colors, omitted theme_backdrop, "
+                    f"disabled_layers={dev_diag['disabled_layers']}"
+                )
             if dev_diag["status"] == "warning":
                 warnings.append(
                     f"Memory budget warning on {dev_id}: {dev_diag['estimated_bytes']} / {dev_diag['limit_bytes']} B ({dev_diag['ratio']:.1%})"
                 )
 
+        has_amoled = any(
+            GARMIN_DEVICES[d]["screen_type"] == "amoled" for d in target_devices
+        )
         if aod_cfg.get("enabled", True):
             from apps.studio.render import render
 
@@ -521,7 +1038,7 @@ class GarminCiqEmitter:
         else:
             aod_ratio = 0.0
 
-        if aod_cfg.get("enabled", True):
+        if has_amoled and aod_cfg.get("enabled", True):
             target_cap = aod_cfg.get("maxOnPixelRatio", GARMIN_MAX_AOD_ON_PIXEL_RATIO)
             if target_cap < aod_ratio <= GARMIN_MAX_AOD_ON_PIXEL_RATIO:
                 warnings.append(
@@ -541,7 +1058,11 @@ class GarminCiqEmitter:
             diagnostics["error"] = "memory_budget_exceeded"
             raise BuildError("memory_budget_exceeded", diagnostics)
 
-        if aod_cfg.get("enabled", True) and aod_ratio > GARMIN_MAX_AOD_ON_PIXEL_RATIO:
+        if (
+            has_amoled
+            and aod_cfg.get("enabled", True)
+            and aod_ratio > GARMIN_MAX_AOD_ON_PIXEL_RATIO
+        ):
             diagnostics["error"] = "aod_on_pixel_ratio_exceeded"
             raise BuildError("aod_on_pixel_ratio_exceeded", diagnostics)
 
@@ -557,6 +1078,67 @@ class GarminCiqEmitter:
         strings_root = ET.Element("strings")
         s_el = ET.SubElement(strings_root, "string", id="AppName")
         s_el.text = app_name
+
+        comp_layers = [l for l in cff.get("layers", []) if l["type"] == "complication"]
+        if comp_layers:
+            for sid, label in (
+                ("CompOptBattery", "Battery"),
+                ("CompOptSteps", "Steps"),
+                ("CompOptHeartRate", "Heart Rate"),
+                ("CompOptWeather", "Weather"),
+                ("CompOptCalories", "Calories"),
+                ("CompOptEmpty", "Off"),
+            ):
+                opt_el = ET.SubElement(strings_root, "string", id=sid)
+                opt_el.text = label
+
+            settings_dir = res_dir / "settings"
+            settings_dir.mkdir(parents=True, exist_ok=True)
+            props_root = ET.Element("properties")
+            settings_root = ET.Element("settings")
+
+            comp_prop_keys = _complication_prop_keys(cff)
+            for layer in comp_layers:
+                prop_id, title_id = comp_prop_keys[layer["id"]]
+                title_el = ET.SubElement(strings_root, "string", id=title_id)
+                title_el.text = _sanitize_xml_text(layer.get("label") or layer["id"])
+                default_val, _ = _COMPLICATION_PROVIDER_TO_OPTION.get(
+                    layer.get("defaultProvider", "BATTERY"), (0, "battery_pct")
+                )
+                prop_el = ET.SubElement(
+                    props_root, "property", id=prop_id, type="number"
+                )
+                prop_el.text = str(default_val)
+
+                setting_el = ET.SubElement(
+                    settings_root,
+                    "setting",
+                    propertyKey=f"@Properties.{prop_id}",
+                    title=f"@Strings.{title_id}",
+                )
+                cfg_el = ET.SubElement(setting_el, "settingConfig", type="list")
+                for val, sid in (
+                    ("0", "CompOptBattery"),
+                    ("1", "CompOptSteps"),
+                    ("2", "CompOptHeartRate"),
+                    ("3", "CompOptWeather"),
+                    ("4", "CompOptCalories"),
+                    ("5", "CompOptEmpty"),
+                ):
+                    entry_el = ET.SubElement(cfg_el, "listEntry", value=val)
+                    entry_el.text = f"@Strings.{sid}"
+
+            p_tree = ET.ElementTree(props_root)
+            ET.indent(p_tree, space="  ")
+            p_tree.write(
+                settings_dir / "properties.xml", encoding="utf-8", xml_declaration=True
+            )
+            st_tree = ET.ElementTree(settings_root)
+            ET.indent(st_tree, space="  ")
+            st_tree.write(
+                settings_dir / "settings.xml", encoding="utf-8", xml_declaration=True
+            )
+
         s_tree = ET.ElementTree(strings_root)
         ET.indent(s_tree, space="  ")
         s_tree.write(strings_dir / "strings.xml", encoding="utf-8", xml_declaration=True)
@@ -636,11 +1218,18 @@ class GarminCiqEmitter:
             ET.SubElement(products, iq("product"), {"id": dev})
 
         perms = ET.SubElement(app, iq("permissions"))
-        needs_sensor_history = any(
-            layer.get("binding") in ("heart_rate", "body_battery")
-            or layer.get("fallback") in ("heart_rate", "body_battery")
-            for layer in cff.get("layers", [])
-        )
+        needs_sensor_history = False
+        for layer in cff.get("layers", []):
+            if layer.get("binding") in ("heart_rate", "body_battery"):
+                needs_sensor_history = True
+            if layer.get("fallback") in ("heart_rate", "body_battery"):
+                needs_sensor_history = True
+            if layer.get("type") == "complication":
+                needs_sensor_history = True
+            if layer.get("expression"):
+                used_vars = extract_expression_variables(layer["expression"])
+                if used_vars & {"heart_rate", "body_battery"}:
+                    needs_sensor_history = True
         if needs_sensor_history:
             ET.SubElement(perms, iq("uses-permission"), {"id": "SensorHistory"})
 
@@ -650,26 +1239,67 @@ class GarminCiqEmitter:
         ET.indent(tree, space="  ")
         tree.write(dest, encoding="utf-8", xml_declaration=True)
 
-    def _write_monkey_jungle(self, dest: Path, target_devices):
+    def _write_monkey_jungle(
+        self, dest: Path, target_devices, dev_resource_dir, *, lowmem_devs
+    ):
         lines = [
             "project.manifest = manifest.xml",
-            "base.sourcePath = source",
+            "base.sourcePath = source;source-full",
             "base.resourcePath = resources",
         ]
         for dev in target_devices:
-            bucket = GARMIN_DEVICES[dev]["bucket"]
-            lines.append(f"{dev}.resourcePath = $({dev}.resourcePath);resources-{bucket}")
+            if dev in lowmem_devs:
+                lines.append(f"{dev}.sourcePath = source;source-lowmem")
+            res_dir_name = dev_resource_dir[dev]
+            lines.append(f"{dev}.resourcePath = $({dev}.resourcePath);{res_dir_name}")
         dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def _write_sources(self, source_dir: Path, cff, aod_cfg, layer_resources, layer_to_font):
+    def _write_sources(
+        self,
+        out_dir: Path,
+        cff,
+        aod_cfg,
+        layer_resources,
+        layer_to_font,
+        warnings,
+        *,
+        has_lowmem=False,
+        lowmem_disabled=None,
+        lowmem_static_anim=None,
+    ):
+        source_dir = out_dir / "source"
+        source_full_dir = out_dir / "source-full"
         source_dir.mkdir(parents=True, exist_ok=True)
+        source_full_dir.mkdir(parents=True, exist_ok=True)
+
         (source_dir / "CoowatchApp.mc").write_text(
             self._render_app_mc(), encoding="utf-8"
         )
         (source_dir / "CoowatchView.mc").write_text(
-            self._render_view_mc(cff, aod_cfg, layer_resources, layer_to_font),
+            self._render_view_mc(cff, aod_cfg, layer_resources, layer_to_font, warnings),
             encoding="utf-8",
         )
+        (source_full_dir / "CoowatchLayerHelper.mc").write_text(
+            self._render_layer_helper_mc(
+                cff,
+                layer_resources,
+                low_memory=False,
+            ),
+            encoding="utf-8",
+        )
+        if has_lowmem:
+            source_lowmem_dir = out_dir / "source-lowmem"
+            source_lowmem_dir.mkdir(parents=True, exist_ok=True)
+            (source_lowmem_dir / "CoowatchLayerHelper.mc").write_text(
+                self._render_layer_helper_mc(
+                    cff,
+                    layer_resources,
+                    low_memory=True,
+                    disabled_layers=lowmem_disabled or set(),
+                    static_animations=lowmem_static_anim or set(),
+                ),
+                encoding="utf-8",
+            )
 
     def _render_app_mc(self):
         return """using Toybox.Application;
@@ -692,17 +1322,171 @@ class CoowatchApp extends Application.AppBase {
 }
 """
 
-    def _render_view_mc(self, cff, aod_cfg, layer_resources, layer_to_font):
+    def _render_layer_helper_mc(
+        self,
+        cff,
+        layer_resources,
+        *,
+        low_memory=False,
+        disabled_layers=None,
+        static_animations=None,
+    ):
+        disabled_layers = set(disabled_layers or ())
+        static_animations = set(static_animations or ())
+        layers = cff.get("layers", [])
+        theme_name = cff.get("theme", "tide")
+        theme_bg = _mc_color(PALETTES.get(theme_name, PALETTES["tide"])[0], "#031637")
+
+        image_layers = [
+            l
+            for l in layers
+            if l["type"] == "image" and not (low_memory and l["id"] in disabled_layers)
+        ]
+        anim_layers = [
+            l
+            for l in layers
+            if l["type"] == "animation" and not (low_memory and l["id"] in disabled_layers)
+        ]
+
+        lines = [
+            "using Toybox.WatchUi;",
+            "using Toybox.Graphics;",
+            "",
+            "class CoowatchLayerHelper {",
+            "    private var _bgBitmap = null;",
+        ]
+        for layer in image_layers:
+            rname = layer_resources[layer["id"]]
+            lines.append(f"    private var _img_{rname} = null;")
+        for layer in anim_layers:
+            lid = layer["id"]
+            frames = layer_resources[lid]
+            count = 1 if (low_memory and lid in static_animations) else len(frames)
+            rbase = frames[0].rsplit("_f", 1)[0]
+            for fi in range(count):
+                lines.append(f"    private var _anim_{rbase}_f{fi} = null;")
+
+        lines.extend(
+            [
+                "",
+                "    function loadResources() {",
+            ]
+        )
+        if not low_memory:
+            lines.append(
+                "        _bgBitmap = WatchUi.loadResource(Rez.Drawables.theme_backdrop);"
+            )
+        for layer in image_layers:
+            rname = layer_resources[layer["id"]]
+            lines.append(
+                f"        _img_{rname} = WatchUi.loadResource(Rez.Drawables.{rname});"
+            )
+        for layer in anim_layers:
+            lid = layer["id"]
+            frames = layer_resources[lid]
+            count = 1 if (low_memory and lid in static_animations) else len(frames)
+            rbase = frames[0].rsplit("_f", 1)[0]
+            for fi in range(count):
+                lines.append(
+                    f"        _anim_{rbase}_f{fi} = WatchUi.loadResource(Rez.Drawables.{rbase}_f{fi});"
+                )
+        lines.extend(
+            [
+                "    }",
+                "",
+                "    function drawBackdrop(dc, w, h) {",
+            ]
+        )
+        if low_memory:
+            lines.extend(
+                [
+                    f"        dc.setColor({theme_bg}, {theme_bg});",
+                    "        dc.clear();",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "        if (_bgBitmap != null) {",
+                    "            dc.drawBitmap(0, 0, _bgBitmap);",
+                    "        }",
+                ]
+            )
+        lines.extend(
+            [
+                "    }",
+                "",
+                "    function drawImageLayer(dc, layerKey, ax, ay, w, h, shiftX, shiftY) {",
+            ]
+        )
+        for idx, layer in enumerate(image_layers):
+            rname = layer_resources[layer["id"]]
+            cond = "if" if idx == 0 else "} else if"
+            lines.extend(
+                [
+                    f"        {cond} (layerKey == :{rname}) {{",
+                    f"            if (_img_{rname} != null) {{",
+                    f"                var bw = _img_{rname}.getWidth();",
+                    f"                var bh = _img_{rname}.getHeight();",
+                    f"                dc.drawBitmap((ax * w - bw / 2.0 + shiftX).toNumber(), (ay * h - bh / 2.0 + shiftY).toNumber(), _img_{rname});",
+                    "            }",
+                ]
+            )
+        if image_layers:
+            lines.append("        }")
+        lines.extend(
+            [
+                "    }",
+                "",
+                "    function drawAnimationLayer(dc, layerKey, ax, ay, w, h, sec, fps, isSleeping) {",
+            ]
+        )
+        for idx, layer in enumerate(anim_layers):
+            lid = layer["id"]
+            frames = layer_resources[lid]
+            rbase = frames[0].rsplit("_f", 1)[0]
+            count = 1 if (low_memory and lid in static_animations) else len(frames)
+            cond = "if" if idx == 0 else "} else if"
+            lines.append(f"        {cond} (layerKey == :{rbase}) {{")
+            if count == 1:
+                lines.append(f"            var bmp = _anim_{rbase}_f0;")
+            else:
+                lines.extend(
+                    [
+                        f"            var frameCount = {count};",
+                        "            var frameIdx = isSleeping ? 0 : ((sec * fps) % frameCount);",
+                        f"            var arr = [{', '.join(f'_anim_{rbase}_f{fi}' for fi in range(count))}];",
+                        "            var bmp = arr[frameIdx];",
+                    ]
+                )
+            lines.extend(
+                [
+                    "            if (bmp != null) {",
+                    "                var bw = bmp.getWidth();",
+                    "                var bh = bmp.getHeight();",
+                    "                dc.drawBitmap((ax * w - bw / 2.0).toNumber(), (ay * h - bh / 2.0).toNumber(), bmp);",
+                    "            }",
+                ]
+            )
+        if anim_layers:
+            lines.append("        }")
+        lines.extend(["    }", "}", ""])
+        return "\n".join(lines)
+
+    def _render_view_mc(self, cff, aod_cfg, layer_resources, layer_to_font, warnings):
         layers = cff.get("layers", [])
         aod_enabled = bool(aod_cfg.get("enabled", True))
         pixel_shift = bool(aod_cfg.get("pixelShift", True))
         dim_color = aod_cfg.get("dimColor") or "#8A8A8A"
-        has_text = any(l["type"] in ("time", "date", "metric") for l in layers)
+        has_text = any(
+            l["type"] in ("time", "date", "metric", "complication") for l in layers
+        )
 
         font_ids = list(dict.fromkeys(layer_to_font.values()))
-        image_layers = [l for l in layers if l["type"] == "image"]
+        comp_prop_keys = _complication_prop_keys(cff)
 
         lines = [
+            "using Toybox.Application;",
             "using Toybox.WatchUi;",
             "using Toybox.Graphics;",
             "using Toybox.System;",
@@ -713,11 +1497,8 @@ class CoowatchApp extends Application.AppBase {
             "",
             "class CoowatchView extends WatchUi.WatchFace {",
             "    private var _isSleeping = false;",
-            "    private var _bgBitmap = null;",
+            "    private var _layerHelper = null;",
         ]
-        for layer in image_layers:
-            rname = layer_resources[layer["id"]]
-            lines.append(f"    private var _img_{rname} = null;")
         if has_text:
             for fid in font_ids:
                 lines.append(f"    private var _{fid} = null;")
@@ -727,17 +1508,13 @@ class CoowatchApp extends Application.AppBase {
                 "",
                 "    function initialize() {",
                 "        WatchFace.initialize();",
+                "        _layerHelper = new CoowatchLayerHelper();",
                 "    }",
                 "",
                 "    function onLayout(dc) {",
-                "        _bgBitmap = WatchUi.loadResource(Rez.Drawables.theme_backdrop);",
+                "        _layerHelper.loadResources();",
             ]
         )
-        for layer in image_layers:
-            rname = layer_resources[layer["id"]]
-            lines.append(
-                f"        _img_{rname} = WatchUi.loadResource(Rez.Drawables.{rname});"
-            )
         if has_text:
             for fid in font_ids:
                 lines.append(
@@ -764,31 +1541,56 @@ class CoowatchApp extends Application.AppBase {
                 "            dc.setAntiAlias(true);",
                 "        }",
                 "        var clockTime = System.getClockTime();",
+                "        var sysSettings = System.getDeviceSettings();",
+                "        var burnIn = (sysSettings has :requiresBurnInProtection) ? sysSettings.requiresBurnInProtection : false;",
                 "        var shiftX = 0;",
                 "        var shiftY = 0;",
             ]
         )
 
-        # Render active / AOD branches cleanly
+        # Render active / MIP-sleep / AMOLED-AOD branches cleanly
         active_lines = []
+        mip_sleep_lines = []
         aod_lines = []
         for idx, layer in enumerate(layers):
             ltype = layer["type"]
+            if ltype == "complication":
+                warnings.append(
+                    f"Complication '{layer['id']}' mapped to Garmin App Properties configurable slot."
+                )
             active_lines.extend(
                 self._emit_layer_mc(
                     idx,
                     layer,
                     aod=False,
+                    sleeping=False,
                     dim_color=dim_color,
                     layer_resources=layer_resources,
                     layer_to_font=layer_to_font,
+                    warnings=warnings,
+                    comp_prop_keys=comp_prop_keys,
                 )
             )
+            if not (ltype == "hand" and layer.get("unit") == "second"):
+                mip_sleep_lines.extend(
+                    self._emit_layer_mc(
+                        idx,
+                        layer,
+                        aod=False,
+                        sleeping=True,
+                        dim_color=dim_color,
+                        layer_resources=layer_resources,
+                        layer_to_font=layer_to_font,
+                        warnings=None,
+                        comp_prop_keys=comp_prop_keys,
+                    )
+                )
             aod_visible = (
                 aod_enabled
                 and layer.get("aodVisible") is True
                 and layer.get("aodStyle", "keep") != "hide"
                 and not (ltype == "hand" and layer.get("unit") == "second")
+                and ltype != "animation"
             )
             if aod_visible:
                 aod_lines.extend(
@@ -796,36 +1598,46 @@ class CoowatchApp extends Application.AppBase {
                         idx,
                         layer,
                         aod=True,
+                        sleeping=True,
                         dim_color=dim_color,
                         layer_resources=layer_resources,
                         layer_to_font=layer_to_font,
+                        warnings=None,
+                        comp_prop_keys=comp_prop_keys,
                     )
                 )
 
         lines.extend(
             [
                 "        if (_isSleeping) {",
-                "            dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);",
-                "            dc.clear();",
+                "            if (burnIn) {",
+                "                dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);",
+                "                dc.clear();",
             ]
         )
         if not aod_enabled:
-            lines.append("            return;")
+            lines.append("                return;")
         else:
             if pixel_shift:
                 lines.extend(
                     [
-                        "            shiftX = (clockTime.min % 5) - 2;",
-                        "            shiftY = ((clockTime.min / 5) % 5) - 2;",
+                        "                shiftX = (clockTime.min % 5) - 2;",
+                        "                shiftY = ((clockTime.min / 5) % 5) - 2;",
                     ]
                 )
-            lines.extend("            " + ln for ln in aod_lines)
+            lines.extend("                " + ln for ln in aod_lines)
         lines.extend(
             [
-                "        } else {",
-                "            if (_bgBitmap != null) {",
-                "                dc.drawBitmap(0, 0, _bgBitmap);",
+                "            } else {",
+                "                _layerHelper.drawBackdrop(dc, w, h);",
+            ]
+        )
+        lines.extend("                " + ln for ln in mip_sleep_lines)
+        lines.extend(
+            [
                 "            }",
+                "        } else {",
+                "            _layerHelper.drawBackdrop(dc, w, h);",
             ]
         )
         lines.extend("            " + ln for ln in active_lines)
@@ -909,6 +1721,55 @@ class CoowatchApp extends Application.AppBase {
                 "        }",
                 "        return val;",
                 "    }",
+                "",
+                "    private function _readComplication(propKey, defaultBinding) {",
+                "        var slotChoice = null;",
+                "        if (Toybox.Application has :Properties && Toybox.Application.Properties has :getValue) {",
+                "            slotChoice = Toybox.Application.Properties.getValue(propKey);",
+                "        }",
+                "        var binding = defaultBinding;",
+                "        if (slotChoice == 0) { binding = :battery_pct; }",
+                "        else if (slotChoice == 1) { binding = :steps; }",
+                "        else if (slotChoice == 2) { binding = :heart_rate; }",
+                "        else if (slotChoice == 3) { binding = :weather_temp; }",
+                "        else if (slotChoice == 4) { binding = :calories; }",
+                '        else if (slotChoice == 5) { return "--"; }',
+                "        var val = _readMetric(binding);",
+                "        if (val == null && binding != defaultBinding) {",
+                "            val = _readMetric(defaultBinding);",
+                "        }",
+                '        return (val != null) ? val.toString() : "--";',
+                "    }",
+                "",
+                "    private function _readExprVar(sym, fallback) {",
+                "        if (sym == :hour) { return System.getClockTime().hour.toFloat(); }",
+                "        if (sym == :minute) { return System.getClockTime().min.toFloat(); }",
+                "        if (sym == :second) { return System.getClockTime().sec.toFloat(); }",
+                "        if (sym == :day) {",
+                "            var dInfo = Gregorian.info(Time.now(), Time.FORMAT_SHORT);",
+                "            return dInfo.day.toFloat();",
+                "        }",
+                "        var v = _resolveMetric(sym, fallback);",
+                "        return (v != null) ? v.toFloat() : 0.0;",
+                "    }",
+                "",
+                "    private function _safeDiv(a, b) {",
+                "        var fb = b.toFloat();",
+                "        if (fb == 0.0) { return 0.0; }",
+                "        return a.toFloat() / fb;",
+                "    }",
+                "",
+                "    private function _safeMod(a, b) {",
+                "        var nb = b.toNumber();",
+                "        if (nb == 0) { return 0.0; }",
+                "        return (a.toNumber() % nb).toFloat();",
+                "    }",
+                "",
+                "    private function _exprMin(a, b) { return (a < b) ? a.toFloat() : b.toFloat(); }",
+                "    private function _exprMax(a, b) { return (a > b) ? a.toFloat() : b.toFloat(); }",
+                "    private function _exprClamp(x, lo, hi) { return (x < lo) ? lo.toFloat() : ((x > hi) ? hi.toFloat() : x.toFloat()); }",
+                "    private function _exprRound(x) { return Math.round(x).toFloat(); }",
+                "    private function _exprAbs(x) { return (x < 0) ? (-x).toFloat() : x.toFloat(); }",
                 "}",
             ]
         )
@@ -926,20 +1787,36 @@ class CoowatchApp extends Application.AppBase {
             return _mc_color(_dim_hex(chosen, 0.65)), False
         return _mc_color(chosen), True
 
-    def _emit_layer_mc(self, idx, layer, *, aod, dim_color, layer_resources, layer_to_font):
+    def _emit_layer_mc(
+        self,
+        idx,
+        layer,
+        *,
+        aod,
+        sleeping=False,
+        dim_color,
+        layer_resources,
+        layer_to_font,
+        warnings=None,
+        comp_prop_keys=None,
+    ):
         ltype = layer["type"]
         ax, ay = layer["anchor"]
         out = []
         if ltype == "image":
             rname = layer_resources[layer["id"]]
-            out.extend(
-                [
-                    f"if (_img_{rname} != null) {{",
-                    f"    var bw_{idx} = _img_{rname}.getWidth();",
-                    f"    var bh_{idx} = _img_{rname}.getHeight();",
-                    f"    dc.drawBitmap(({ax:.6f} * w - bw_{idx} / 2.0 + shiftX).toNumber(), ({ay:.6f} * h - bh_{idx} / 2.0 + shiftY).toNumber(), _img_{rname});",
-                    "}",
-                ]
+            out.append(
+                f"_layerHelper.drawImageLayer(dc, :{rname}, {ax:.6f}, {ay:.6f}, w, h, shiftX, shiftY);"
+            )
+            return out
+
+        if ltype == "animation":
+            frames = layer_resources[layer["id"]]
+            rbase = frames[0].rsplit("_f", 1)[0]
+            fps = max(1, int(layer.get("fps", 4)))
+            sleep_arg = "true" if sleeping else "false"
+            out.append(
+                f"_layerHelper.drawAnimationLayer(dc, :{rbase}, {ax:.6f}, {ay:.6f}, w, h, clockTime.sec, {fps}, {sleep_arg});"
             )
             return out
 
@@ -947,7 +1824,7 @@ class CoowatchApp extends Application.AppBase {
         if ltype == "time":
             fid = layer_to_font[layer["id"]]
             fmt = layer.get("format", "HH:mm")
-            if aod and fmt == "HH:mm:ss":
+            if (aod or sleeping) and fmt == "HH:mm:ss":
                 fmt = "HH:mm"
             if fmt == "HH:mm:ss":
                 out.append(
@@ -995,13 +1872,43 @@ class CoowatchApp extends Application.AppBase {
             out.extend(self._draw_text_mc(idx, ax, ay, fid, f"str_{idx}", color_hex, is_outline))
             return out
 
+        if ltype == "complication":
+            fid = layer_to_font[layer["id"]]
+            if comp_prop_keys and layer["id"] in comp_prop_keys:
+                prop_key = comp_prop_keys[layer["id"]][0]
+            else:
+                clean_id = re.sub(r"[^a-zA-Z0-9_]+", "_", layer["id"]).strip("_") or "slot"
+                prop_key = f"comp_{clean_id}"
+            _, default_binding = _COMPLICATION_PROVIDER_TO_OPTION.get(
+                layer.get("defaultProvider", "BATTERY"), (0, "battery_pct")
+            )
+            out.append(
+                f'var str_{idx} = _readComplication({_mc_str(prop_key)}, :{default_binding});'
+            )
+            out.extend(self._draw_text_mc(idx, ax, ay, fid, f"str_{idx}", color_hex, is_outline))
+            return out
+
         if ltype == "metric":
             fid = layer_to_font[layer["id"]]
             binding = layer["binding"]
             fb = layer.get("fallback")
             fb_sym = f":{fb}" if fb and fb != "none" else "null"
             tpl = layer.get("template") or DEFAULT_METRIC_TEMPLATES.get(binding, "{value}")
-            out.append(f"var val_{idx} = _resolveMetric(:{binding}, {fb_sym});")
+            if layer.get("expression"):
+                mc_expr, _ = compile_expression_garmin(
+                    layer["expression"],
+                    fallback=fb or "battery_pct",
+                    layer_id=layer["id"],
+                    warnings=warnings,
+                )
+                out.extend(
+                    [
+                        f"var eval_{idx} = {mc_expr};",
+                        f"var val_{idx} = (eval_{idx} == eval_{idx}.toNumber().toFloat()) ? eval_{idx}.toNumber() : eval_{idx};",
+                    ]
+                )
+            else:
+                out.append(f"var val_{idx} = _resolveMetric(:{binding}, {fb_sym});")
             out.append(f'var str_{idx} = "--";')
             out.append(f"if (val_{idx} != null) {{")
             if "{value}" in tpl:
@@ -1027,7 +1934,7 @@ class CoowatchApp extends Application.AppBase {
             elif unit == "minute":
                 deg_expr = (
                     "(clockTime.min) * 6.0"
-                    if aod
+                    if (aod or sleeping)
                     else "(clockTime.min + clockTime.sec / 60.0) * 6.0"
                 )
             else:
@@ -1128,9 +2035,18 @@ class CoowatchApp extends Application.AppBase {
                             f"dc.drawArc(acx_{idx}, acy_{idx}, ar_{idx}, {direction}, {start_ciq}, {end_ciq});",
                         ]
                     )
+            if layer.get("expression"):
+                mc_expr, _ = compile_expression_garmin(
+                    layer["expression"],
+                    fallback=fb or "battery_pct",
+                    layer_id=layer["id"],
+                    warnings=warnings,
+                )
+                out.append(f"var aval_{idx} = {mc_expr};")
+            else:
+                out.append(f"var aval_{idx} = _resolveMetric(:{binding}, {fb_sym});")
             out.extend(
                 [
-                    f"var aval_{idx} = _resolveMetric(:{binding}, {fb_sym});",
                     f"var aratio_{idx} = (aval_{idx} != null) ? (aval_{idx}.toFloat() / {float(goal):.4f}) : 0.0;",
                     f"if (aratio_{idx} < 0.0) {{ aratio_{idx} = 0.0; }}",
                     f"if (aratio_{idx} > 1.0) {{ aratio_{idx} = 1.0; }}",

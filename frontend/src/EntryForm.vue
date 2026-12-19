@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
-import { api, upload, type Platform, type Release, type Project } from "./api";
+import { computed, ref, onMounted } from "vue";
+import {
+  api,
+  getCompilerDevices,
+  recordBatchDeviceTests,
+  upload,
+  type Platform,
+  type Release,
+  type Project,
+} from "./api";
+
 const props = defineProps<{
   project: Project;
   platform: Platform;
@@ -25,12 +34,90 @@ const date = new Date();
 const localTime = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
   .toISOString()
   .slice(0, 23);
-onMounted(() => dialog.value?.showModal());
+
+const PLATFORM_PRESET_DEVICES: Record<Platform, { id: string; label: string }[]> = {
+  wearos: [
+    { id: "Pixel Watch 3", label: "Pixel Watch 3 (Wear OS)" },
+    { id: "Pixel Watch 2", label: "Pixel Watch 2 (Wear OS)" },
+    { id: "Galaxy Watch 7", label: "Galaxy Watch 7 (Wear OS)" },
+    { id: "OnePlus Watch 2", label: "OnePlus Watch 2 (Wear OS)" },
+  ],
+  garmin: [
+    { id: "fenix847mm", label: "fenix847mm (AMOLED 454)" },
+    { id: "epix2pro47mm", label: "epix2pro47mm (AMOLED 454)" },
+    { id: "venu3", label: "venu3 (AMOLED 454)" },
+    { id: "fr965", label: "fr965 (AMOLED 454)" },
+    { id: "fenix7x", label: "fenix7x (MIP 280)" },
+    { id: "fenix7", label: "fenix7 (MIP 260)" },
+    { id: "fr955", label: "fr955 (MIP 260)" },
+    { id: "fr255", label: "fr255 (MIP 260 Low-Mem)" },
+    { id: "fenix7s", label: "fenix7s (MIP 240)" },
+    { id: "fr55", label: "fr55 (MIP 208 Low-Mem)" },
+  ],
+  huawei: [
+    { id: "Huawei Watch GT 4", label: "Huawei Watch GT 4" },
+    { id: "Huawei Watch 4 Pro", label: "Huawei Watch 4 Pro" },
+    { id: "Huawei Watch Fit 3", label: "Huawei Watch Fit 3" },
+  ],
+  apple: [
+    { id: "Apple Watch Series 10", label: "Apple Watch Series 10" },
+    { id: "Apple Watch Ultra 2", label: "Apple Watch Ultra 2" },
+    { id: "Apple Watch SE", label: "Apple Watch SE" },
+  ],
+};
+
+const deviceChoices = ref<{ id: string; label: string }[]>([
+  ...PLATFORM_PRESET_DEVICES[props.platform],
+]);
+const selectedDevices = ref<string[]>([]);
+const customDevice = ref("");
+const singleDevice = ref("");
+
+const isBatch = computed(() => selectedDevices.value.length > 1);
+
+function toggleBatchDevice(deviceId: string, checked: boolean) {
+  if (checked) {
+    if (!selectedDevices.value.includes(deviceId) && selectedDevices.value.length < 20) {
+      selectedDevices.value = [...selectedDevices.value, deviceId];
+    }
+  } else {
+    selectedDevices.value = selectedDevices.value.filter((d) => d !== deviceId);
+  }
+}
+
+function addCustomDevice() {
+  const name = customDevice.value.trim();
+  if (!name || name.length > 100) return;
+  if (!deviceChoices.value.some((d) => d.id === name)) {
+    deviceChoices.value = [...deviceChoices.value, { id: name, label: name }];
+  }
+  toggleBatchDevice(name, true);
+  customDevice.value = "";
+}
+
+onMounted(async () => {
+  dialog.value?.showModal();
+  if (props.mode === "test" && garmin) {
+    try {
+      const res = await getCompilerDevices();
+      const entries = Object.entries(res.garmin_devices || {});
+      if (entries.length) {
+        deviceChoices.value = entries.map(([id, info]) => ({
+          id,
+          label: `${id} (${(info.screen_type || "amoled").toUpperCase()} ${info.width}×${info.height})`,
+        }));
+      }
+    } catch {
+      // Fall back to static presets when compiler endpoint is unavailable.
+    }
+  }
+});
+
 async function save(event: Event) {
   const fd = new FormData(event.currentTarget as HTMLFormElement);
   const file = fd.get("file") as File;
   fd.delete("file");
-  const data = Object.fromEntries(fd);
+  const data = Object.fromEntries(fd) as Record<string, unknown>;
   error.value = "";
   try {
     if (cached?.file !== file) {
@@ -42,7 +129,6 @@ async function save(event: Event) {
       );
       cached = { file, id };
     }
-    let path = "releases";
     if (isPackage) {
       if (wearos || garmin) {
         if (!String(data.publisher || "").trim()) data.publisher = "Coowatch";
@@ -54,22 +140,59 @@ async function save(event: Event) {
         artifact: cached.id,
         revision: binding?.id ?? null,
       });
-    } else {
-      path += "/" + props.release!.id;
-      if (props.mode === "test") {
-        path += "/tests";
-        data.photo = cached.id;
-        data.tested_at = new Date(String(data.tested_at)).toISOString();
-      } else {
-        path += "/trials";
-        data.evidence = cached.id;
-      }
+      progress.value = "Saving…";
+      const next = JSON.stringify(data);
+      if (last && last !== next) requestKey = crypto.randomUUID();
+      last = next;
+      await api("releases", data, requestKey);
+      emit("saved");
+      return;
     }
+
+    if (props.mode === "test") {
+      const testedAtIso = new Date(String(data.tested_at)).toISOString();
+      if (selectedDevices.value.length > 1) {
+        const batchPayload = {
+          photo: cached.id,
+          watch_os: String(data.watch_os || ""),
+          ...(data.phone_os ? { phone_os: String(data.phone_os) } : {}),
+          result: String(data.result || ""),
+          notes: String(data.notes || ""),
+          tested_at: testedAtIso,
+          devices: selectedDevices.value,
+        };
+        progress.value = "Saving batch…";
+        const next = JSON.stringify({ batch: true, ...batchPayload });
+        if (last && last !== next) requestKey = crypto.randomUUID();
+        last = next;
+        await recordBatchDeviceTests(props.release!.id, batchPayload, requestKey);
+        emit("saved");
+        return;
+      }
+
+      const resolvedDevice =
+        selectedDevices.value[0] || String(data.device || singleDevice.value || "").trim();
+      if (!resolvedDevice) {
+        throw new Error("Enter a watch model or select device(s) for testing");
+      }
+      data.device = resolvedDevice;
+      data.photo = cached.id;
+      data.tested_at = testedAtIso;
+      progress.value = "Saving…";
+      const next = JSON.stringify(data);
+      if (last && last !== next) requestKey = crypto.randomUUID();
+      last = next;
+      await api("releases/" + props.release!.id + "/tests", data, requestKey);
+      emit("saved");
+      return;
+    }
+
+    data.evidence = cached.id;
     progress.value = "Saving…";
     const next = JSON.stringify(data);
     if (last && last !== next) requestKey = crypto.randomUUID();
     last = next;
-    await api(path, data, requestKey);
+    await api("releases/" + props.release!.id + "/trials", data, requestKey);
     emit("saved");
   } catch (e) {
     error.value = (e as Error).message;
@@ -87,7 +210,9 @@ async function save(event: Event) {
             isPackage
               ? "Register Package"
               : mode === "test"
-                ? "Log Device Test"
+                ? isBatch
+                  ? `Log Batch Device Tests (${selectedDevices.length})`
+                  : "Log Device Test"
                 : "Log Huawei Trial Submission"
           }}
         </h2>
@@ -201,8 +326,60 @@ async function save(event: Event) {
         </template>
         <template v-else>
           <template v-if="mode === 'test'">
-            <label
-              >Watch Model<input name="device" required maxlength="100"
+            <div class="wide batch-devices">
+              <div class="row">
+                <strong>Multi-Device Batch Selection (Optional)</strong>
+                <small>{{ selectedDevices.length }} / 20 selected</small>
+              </div>
+              <div class="chips">
+                <label
+                  v-for="dev in deviceChoices"
+                  :key="dev.id"
+                  class="check"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="selectedDevices.includes(dev.id)"
+                    :disabled="
+                      !selectedDevices.includes(dev.id) &&
+                      selectedDevices.length >= 20
+                    "
+                    @change="
+                      toggleBatchDevice(
+                        dev.id,
+                        ($event.target as HTMLInputElement).checked,
+                      )
+                    "
+                  />
+                  {{ dev.label }}
+                </label>
+              </div>
+              <div class="row">
+                <input
+                  v-model="customDevice"
+                  maxlength="100"
+                  placeholder="Add custom watch model (e.g. Moto Watch)"
+                  @keydown.enter.prevent="addCustomDevice"
+                />
+                <button
+                  type="button"
+                  :disabled="!customDevice.trim() || selectedDevices.length >= 20"
+                  @click="addCustomDevice"
+                >
+                  + Add Device
+                </button>
+              </div>
+              <small v-if="isBatch">
+                Batch mode active: {{ selectedDevices.length }} devices will be logged
+                together under a shared batch ID.
+              </small>
+            </div>
+            <label v-if="!selectedDevices.length"
+              >Watch Model<input
+                name="device"
+                v-model="singleDevice"
+                required
+                maxlength="100"
             /></label>
             <label
               >Watch OS<input name="watch_os" required maxlength="80"
@@ -279,7 +456,12 @@ async function save(event: Event) {
       </fieldset>
       <p v-if="error" role="alert">{{ error }}</p>
       <button class="primary" :disabled="!!progress">
-        {{ progress || "Save Entry" }}
+        {{
+          progress ||
+          (mode === "test" && isBatch
+            ? `Save ${selectedDevices.length} Device Tests`
+            : "Save Entry")
+        }}
       </button>
     </form>
   </dialog>

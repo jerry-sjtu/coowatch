@@ -254,6 +254,108 @@ main.workspace {
 .work .compare.trio {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.work .compare.quad {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.multi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.multi-card {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.multi-watch {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: #edf2f8;
+  border-radius: 14px;
+}
+.multi-watch .device {
+  width: 100%;
+  max-width: 240px;
+}
+.multi-warnings {
+  display: grid;
+  gap: 4px;
+  color: #9a5b13;
+}
+.multi-warnings small {
+  color: #9a5b13;
+}
+.multi-ok {
+  color: #16794c;
+}
+.mip-controls {
+  display: grid;
+  gap: 8px;
+}
+.sync-meta {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #e3eeff;
+  color: #1453bb;
+}
+.badge-changed {
+  background: #e3eeff;
+  color: #1453bb;
+}
+.badge-preserved {
+  background: #e5f7ee;
+  color: #156e45;
+}
+.badge-batch {
+  margin-left: 6px;
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.export-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #eef5ff;
+  border: 1px solid #b7d2fa;
+  color: #1453bb;
+  font-weight: 600;
+}
+.frames-list,
+.supported-types {
+  display: grid;
+  gap: 8px;
+}
+.frames-list .row {
+  flex-wrap: nowrap;
+}
+.frames-list select {
+  flex: 1;
+}
+.batch-devices {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #e1e6ef;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.batch-devices .chips label {
+  font-size: 12px;
+}
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -281,9 +383,17 @@ main.workspace {
     top: 15px;
   }
 }
-@media (max-width: 680px) {
-  .work .compare.trio {
+@media (max-width: 960px) {
+  .multi-grid,
+  .work .compare.quad {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .work .compare.trio,
+  .work .compare.quad,
+  .multi-grid {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 960px) {

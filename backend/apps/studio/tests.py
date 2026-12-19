@@ -682,7 +682,52 @@ class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
         refs = validate_design(variant, cff)
         self.assertEqual(list(refs.keys()), ["bg"])
 
-        # Reject Phase 7+ layer types and mixed invalid fields.
+        # Phase 7 valid complication, animation, and expression pass schema & validate_design.
+        aid2 = self.upload("artwork", photo())
+        phase7_cff = {
+            **cff,
+            "layers": [
+                *cff["layers"],
+                {
+                    "id": "comp_slot",
+                    "type": "complication",
+                    "anchor": [0.25, 0.5],
+                    "slotId": 1,
+                    "slotType": "SHORT_TEXT",
+                    "supportedTypes": ["SHORT_TEXT", "RANGED_VALUE"],
+                    "defaultProvider": "STEP_COUNT",
+                    "size": 0.2,
+                    "color": "#FFFFFF",
+                    "backgroundColor": "#111827",
+                    "label": "STEPS",
+                },
+                {
+                    "id": "anim_fx",
+                    "type": "animation",
+                    "anchor": [0.75, 0.5],
+                    "frames": [aid, aid2],
+                    "fps": 4,
+                    "loop": True,
+                    "size": 0.25,
+                    "fit": "contain",
+                },
+                {
+                    "id": "expr_metric",
+                    "type": "metric",
+                    "anchor": [0.5, 0.8],
+                    "binding": "steps",
+                    "expression": "clamp(round(steps / 100), 0, 100)",
+                    "size": 0.06,
+                    "color": "#A7F3D0",
+                },
+            ],
+        }
+        self.assertTrue(SCHEMA.is_valid(phase7_cff))
+        phase7_refs = validate_design(variant, phase7_cff)
+        self.assertIn("anim_fx#0", phase7_refs)
+        self.assertIn("anim_fx#1", phase7_refs)
+
+        # Reject script, incomplete complication/animation, and mixed invalid fields.
         invalid_layers = [
             {"id": "comp", "type": "complication", "anchor": [0.5, 0.5]},
             {"id": "anim", "type": "animation", "anchor": [0.5, 0.5]},
@@ -724,6 +769,57 @@ class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
             self.assertFalse(SCHEMA.is_valid(candidate), bad)
             with self.assertRaises(ValidationError):
                 validate_design(variant, candidate)
+
+        # Reject unsafe expressions and duplicate complication slotIds.
+        for bad_expr in (
+            "steps / 0",
+            "steps % (1 - 1)",
+            "unknown_var + 1",
+            "__import__('os')",
+            "min(1)",
+            "abs(abs(abs(abs(abs(abs(steps))))))",
+        ):
+            bad_metric = {
+                **cff,
+                "layers": [
+                    {
+                        "id": "bad_expr",
+                        "type": "metric",
+                        "anchor": [0.5, 0.5],
+                        "binding": "steps",
+                        "color": "#FFFFFF",
+                        "expression": bad_expr,
+                    }
+                ],
+            }
+            with self.assertRaises(ValidationError, msg=bad_expr):
+                validate_design(variant, bad_metric)
+
+        dup_slots = {
+            **cff,
+            "layers": [
+                {
+                    "id": "c1",
+                    "type": "complication",
+                    "anchor": [0.3, 0.5],
+                    "slotId": 2,
+                    "slotType": "SHORT_TEXT",
+                    "supportedTypes": ["SHORT_TEXT"],
+                    "color": "#FFFFFF",
+                },
+                {
+                    "id": "c2",
+                    "type": "complication",
+                    "anchor": [0.7, 0.5],
+                    "slotId": 2,
+                    "slotType": "SHORT_TEXT",
+                    "supportedTypes": ["SHORT_TEXT"],
+                    "color": "#FFFFFF",
+                },
+            ],
+        }
+        with self.assertRaises(ValidationError):
+            validate_design(variant, dup_slots)
 
         # Missing aod in v2 is rejected.
         no_aod = {k: v for k, v in cff.items() if k != "aod"}

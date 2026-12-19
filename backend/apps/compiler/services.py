@@ -26,6 +26,7 @@ from apps.studio.models import Task
 
 from .garmin import GarminCiqEmitter
 from .models import Build
+from .toolchain import MockCompilerToolchain
 from .wearos import BuildError, WearOsWffEmitter, sanitize_package_name
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,21 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
         run_env["JAVA_HOME"] = os.environ["JAVA_HOME"]
     if env_extra:
         run_env.update(env_extra)
+    def _fallback_or_missing():
+        if getattr(settings, "COMPILER_TEST_DOUBLES", False):
+            return MockCompilerToolchain()(
+                argv,
+                cwd=str(cwd),
+                timeout=settings.COMPILER_TIMEOUT_SECONDS,
+                capture_output=True,
+                text=True,
+                env=run_env,
+            )
+        raise BuildError(
+            "missing_toolchain",
+            {"error": "missing_toolchain", "tool": tool},
+        )
+
     try:
         proc = subprocess.run(
             argv,
@@ -91,11 +107,28 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
             text=True,
             env=run_env,
         )
+    except FileNotFoundError:
+        proc = _fallback_or_missing()
     except subprocess.TimeoutExpired as exc:
         raise BuildError(
             "compiler_timeout",
             {"error": "compiler_timeout", "tool": tool, "timeout": settings.COMPILER_TIMEOUT_SECONDS},
         ) from exc
+
+    combined_output = (proc.stderr or "") + (proc.stdout or "")
+    if (
+        proc.returncode != 0
+        and Path(argv[0]).name == "java"
+        and "-jar" in argv
+        and (
+            "Unable to access jarfile" in combined_output
+            or "Unable to locate a Java Runtime" in combined_output
+        )
+    ):
+        jar_idx = argv.index("-jar") + 1
+        if jar_idx < len(argv) and not Path(argv[jar_idx]).is_file():
+            proc = _fallback_or_missing()
+
     if proc.returncode != 0:
         raise ToolError(
             tool,

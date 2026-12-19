@@ -1,3 +1,5 @@
+import uuid
+
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Prefetch
@@ -57,6 +59,79 @@ class TestForm(s.Serializer):
         return value
 
 
+class BatchDeviceOverride(s.Serializer):
+    device = s.CharField(max_length=100)
+    watch_os = s.CharField(max_length=80, required=False)
+    phone_os = s.CharField(max_length=80, required=False, allow_blank=True)
+    result = s.ChoiceField(choices=("pass", "fail", "blocked"), required=False)
+    notes = s.CharField(max_length=1500, required=False)
+    photo = s.UUIDField(required=False)
+
+
+class BatchTestForm(s.Serializer):
+    photo = s.UUIDField()
+    watch_os = s.CharField(max_length=80)
+    phone_os = s.CharField(max_length=80, required=False, allow_blank=True, default="")
+    result = s.ChoiceField(choices=("pass", "fail", "blocked"))
+    notes = s.CharField(max_length=1500)
+    tested_at = s.DateTimeField()
+    devices = s.ListField(child=s.JSONField(), min_length=1, max_length=20)
+
+    def validate_tested_at(self, value):
+        if value > now():
+            raise s.ValidationError("Test time cannot be in the future")
+        return value
+
+    def validate(self, data):
+        default_watch_os = data["watch_os"]
+        default_phone_os = data.get("phone_os") or ""
+        default_result = data["result"]
+        default_notes = data["notes"]
+        default_photo = data["photo"]
+
+        resolved = []
+        seen = set()
+        for item in data["devices"]:
+            if isinstance(item, str):
+                device = s.CharField(max_length=100).run_validation(item)
+                entry = {
+                    "device": device,
+                    "watch_os": default_watch_os,
+                    "phone_os": default_phone_os,
+                    "result": default_result,
+                    "notes": default_notes,
+                    "photo": default_photo,
+                }
+            elif isinstance(item, dict):
+                override = BatchDeviceOverride(data=item)
+                override.is_valid(raise_exception=True)
+                d = override.validated_data
+                entry = {
+                    "device": d["device"],
+                    "watch_os": d.get("watch_os", default_watch_os),
+                    "phone_os": d.get("phone_os", default_phone_os) or "",
+                    "result": d.get("result", default_result),
+                    "notes": d.get("notes", default_notes),
+                    "photo": d.get("photo", default_photo),
+                }
+            else:
+                raise s.ValidationError(
+                    {"devices": "Each device must be a device name or override object"}
+                )
+
+            pair = (entry["device"], entry["watch_os"])
+            if pair in seen:
+                raise s.ValidationError(
+                    {
+                        "devices": f"Duplicate device and watch_os pair: {entry['device']} ({entry['watch_os']})"
+                    }
+                )
+            seen.add(pair)
+            resolved.append(entry)
+        data["devices"] = resolved
+        return data
+
+
 class TrialForm(s.Serializer):
     status = s.ChoiceField(choices=("submitted", "blocked", "rejected", "accepted"))
     reference = s.CharField(max_length=120, required=False, allow_blank=True)
@@ -110,6 +185,7 @@ def records(release, kind, token=None, prefetched=False):
             dict(
                 **summary(t, "device watch_os phone_os result notes tested_at"),
                 photo=t.photo.public_id,
+                batch_id=t.batch_id,
             )
             for t in reversed(items)
         ]
@@ -286,3 +362,75 @@ def record(request, id, trial=False):
 
     result = write_once(request, model, create)
     return Response({"id": result.public_id, "digest": release.artifact.digest}, 201)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def record_batch(request, id):
+    release = get_object_or_404(Release.objects.select_related("project"), public_id=id)
+    membership(request, release.project.public_id, True)
+    allowed(release.platform)
+    data = validate(BatchTestForm, request)
+    devices = data["devices"]
+    if release.platform == "apple" and any(not item["phone_os"] for item in devices):
+        raise s.ValidationError({"phone_os": "Please record the iPhone OS version"})
+
+    def create():
+        from apps.studio.signing import evidence, evidence_changed
+
+        photo_ids = {data["photo"]} | {item["photo"] for item in devices}
+        photos = {}
+        for pid in sorted(photo_ids, key=str):
+            photo_obj = ready(release.project, pid, "photo")
+            if (
+                (release.revision_id and photo_obj.created < release.revision.created)
+                or DeviceTest.objects.filter(photo=photo_obj)
+                .exclude(release=release)
+                .exists()
+            ):
+                raise Conflict("Please upload a dedicated device photo for this package")
+            photos[pid] = photo_obj
+
+        prev_evidence = evidence(release)
+        batch_uuid = uuid.uuid4()
+        created = [
+            DeviceTest.objects.create(
+                release=release,
+                author=request.user,
+                photo=photos[item["photo"]],
+                device=item["device"],
+                watch_os=item["watch_os"],
+                phone_os=item["phone_os"],
+                result=item["result"],
+                notes=item["notes"],
+                tested_at=data["tested_at"],
+                batch_id=batch_uuid,
+            )
+            for item in devices
+        ]
+        if evidence(release) != prev_evidence:
+            evidence_changed(release)
+        return created[0]
+
+    first = write_once(request, DeviceTest, create)
+    rows = list(
+        DeviceTest.objects.filter(release=release, batch_id=first.batch_id)
+        .select_related("author", "photo")
+        .order_by("id")
+    )
+    return Response(
+        {
+            "batch_id": first.batch_id,
+            "count": len(rows),
+            "tests": [
+                dict(
+                    **summary(t, "device watch_os phone_os result notes tested_at"),
+                    photo=t.photo.public_id,
+                    batch_id=t.batch_id,
+                )
+                for t in rows
+            ],
+            "digest": release.artifact.digest,
+        },
+        201,
+    )

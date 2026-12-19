@@ -10,6 +10,8 @@ from PIL import Image, ImageDraw, ImageOps
 
 from apps.studio.render import aod_on_pixel_ratio, backdrop, box, render, read_asset
 
+from .expr import compile_expression_wearos
+
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 CANVAS_SIZE = 450
 MAX_DRAWABLE_BYTES = 16 * 1024 * 1024
@@ -319,6 +321,33 @@ class WearOsWffEmitter:
                     tile = ImageOps.fit(cropped, (target_dim, target_dim))
                 _save_clean_png(tile, drawable_dir / f"{rname}.png")
                 layer_resources[layer["id"]] = rname
+            elif ltype == "animation":
+                target_dim = max(1, round(layer.get("size", 0.3) * CANVAS_SIZE))
+                frame_names = []
+                for fi in range(len(layer["frames"])):
+                    asset = assets[f"{layer['id']}#{fi}"]
+                    raw_bytes = read_asset(asset)
+                    with Image.open(io.BytesIO(raw_bytes)) as src:
+                        src = ImageOps.exif_transpose(src)
+                        src.info.clear()
+                        cropped = src.convert("RGBA")
+                    if layer.get("fit", "contain") == "contain":
+                        contained = ImageOps.contain(cropped, (target_dim, target_dim))
+                        tile = Image.new("RGBA", (target_dim, target_dim), (0, 0, 0, 0))
+                        tile.paste(
+                            contained,
+                            (
+                                (target_dim - contained.width) // 2,
+                                (target_dim - contained.height) // 2,
+                            ),
+                            contained,
+                        )
+                    else:
+                        tile = ImageOps.fit(cropped, (target_dim, target_dim))
+                    fname = f"{rname}_f{fi}"
+                    _save_clean_png(tile, drawable_dir / f"{fname}.png")
+                    frame_names.append(fname)
+                layer_resources[layer["id"]] = frame_names
             elif ltype == "hand":
                 box_size = _render_hand_bitmap(layer, drawable_dir / f"{rname}.png")
                 if _is_aod_outline(
@@ -419,6 +448,8 @@ class WearOsWffEmitter:
         ET.SubElement(bg, "Image", resource="theme_backdrop")
         ET.SubElement(bg, "Variant", mode="AMBIENT", target="alpha", value="0")
 
+        complication_slots = self._allocate_complication_slots(layers, warnings)
+
         for layer in layers:
             ltype = layer["type"]
             if ltype == "image":
@@ -439,6 +470,15 @@ class WearOsWffEmitter:
                 self._emit_metric(scene, layer, aod_cfg, warnings)
             elif ltype == "arc":
                 self._emit_arc(scene, layer, aod_cfg, warnings)
+            elif ltype == "complication":
+                self._emit_complication(
+                    scene, layer, aod_cfg, complication_slots[layer["id"]], warnings
+                )
+            elif ltype == "animation":
+                self._emit_animation(
+                    scene, layer, aod_cfg, layer_resources[layer["id"]], warnings
+                )
+
         return root
 
     def _emit_image(self, scene, layer, aod_cfg, resource_name):
@@ -697,6 +737,13 @@ class WearOsWffEmitter:
             )
 
     def _resolve_metric_expr(self, layer, warnings, allow_weather=True):
+        if layer.get("expression"):
+            return compile_expression_wearos(
+                layer["expression"],
+                fallback=layer.get("fallback") or "battery_pct",
+                layer_id=layer["id"],
+                warnings=warnings,
+            )
         binding = layer["binding"]
         if binding == "body_battery":
             fallback = layer.get("fallback", "none")
@@ -874,6 +921,132 @@ class WearOsWffEmitter:
             )
         else:
             _append_aod_variants(part, layer, aod_cfg)
+
+    def _allocate_complication_slots(self, layers, warnings):
+        assigned = {}
+        used = set()
+        comp_layers = [l for l in layers if l["type"] == "complication"]
+        for layer in comp_layers:
+            if "slotId" in layer and layer["slotId"] is not None:
+                sid = int(layer["slotId"])
+                if sid in used:
+                    raise BuildError(
+                        "duplicate_complication_slot",
+                        {
+                            "error": "duplicate_complication_slot",
+                            "slot_id": sid,
+                            "layer_id": layer["id"],
+                            "warnings": warnings,
+                        },
+                    )
+                used.add(sid)
+                assigned[layer["id"]] = sid
+        for layer in comp_layers:
+            if layer["id"] in assigned:
+                continue
+            sid = next((i for i in range(9) if i not in used), None)
+            if sid is None:
+                raise BuildError(
+                    "too_many_complication_slots",
+                    {
+                        "error": "too_many_complication_slots",
+                        "layer_id": layer["id"],
+                        "warnings": warnings,
+                    },
+                )
+            used.add(sid)
+            assigned[layer["id"]] = sid
+        return assigned
+
+    def _emit_complication(self, scene, layer, aod_cfg, slot_id, warnings):
+        x, y, w, h = _bounds(layer)
+        provider_map = {
+            "BATTERY": "WATCH_BATTERY",
+            "STEP_COUNT": "STEP_COUNT",
+            "DATE": "DAY_AND_DATE",
+            "NEXT_EVENT": "NEXT_EVENT",
+            "EMPTY": "EMPTY",
+        }
+        raw_provider = layer.get("defaultProvider", "EMPTY")
+        if raw_provider in provider_map:
+            default_sys_provider = provider_map[raw_provider]
+        else:
+            default_sys_provider = "EMPTY"
+            warnings.append(
+                f"Layer '{layer['id']}': complication defaultProvider '{raw_provider}' is not a native WFF defaultSystemProvider; falling back to '{default_sys_provider}'."
+            )
+        supported = [t for t in layer.get("supportedTypes", ["SHORT_TEXT"])]
+        slot_type = _sanitize_xml_text(layer.get("slotType", "SHORT_TEXT"))
+        slot = ET.SubElement(
+            scene,
+            "ComplicationSlot",
+            x=str(x),
+            y=str(y),
+            width=str(w),
+            height=str(h),
+            slotId=str(slot_id),
+            supportedTypes=" ".join(_sanitize_xml_text(t) for t in supported),
+            isCustomizable="TRUE",
+        )
+        ET.SubElement(
+            slot,
+            "DefaultProviderPolicy",
+            defaultSystemProvider=default_sys_provider,
+            primaryProviderType=slot_type,
+        )
+        ET.SubElement(slot, "BoundingBox", x="0", y="0", width=str(w), height=str(h))
+        comp = ET.SubElement(slot, "Complication", type=slot_type)
+        part = ET.SubElement(
+            comp, "PartText", x="0", y="0", width=str(w), height=str(h)
+        )
+        text_el = ET.SubElement(part, "Text", align="CENTER")
+        font_size = str(max(12, round(h * 0.28)))
+        font_el = ET.SubElement(
+            text_el,
+            "Font",
+            family="SYNC_TO_DEVICE",
+            size=font_size,
+            color=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
+        )
+        tpl = ET.SubElement(font_el, "Template")
+        if slot_type == "LONG_TEXT":
+            tpl.text = "%s %s"
+            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TITLE]")
+            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
+        else:
+            tpl.text = "%s"
+            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
+        _append_aod_variants(slot, layer, aod_cfg)
+
+    def _emit_animation(self, scene, layer, aod_cfg, frame_resources, warnings):
+        x, y, w, h = _bounds(layer)
+        fps = max(1, int(layer.get("fps", 4)))
+        frame_duration_ms = max(80, round(1000 / fps))
+        repeat_count = "-1" if layer.get("loop", True) else "1"
+        part = ET.SubElement(
+            scene,
+            "PartAnimatedImage",
+            x=str(x),
+            y=str(y),
+            width=str(w),
+            height=str(h),
+            alpha="255",
+        )
+        ET.SubElement(
+            part,
+            "AnimationController",
+            play="ON_VISIBLE",
+            repeatCount=repeat_count,
+            frameDuration=str(frame_duration_ms),
+        )
+        seq = ET.SubElement(part, "SequenceImage")
+        for rname in frame_resources:
+            ET.SubElement(seq, "Image", resource=rname)
+        if bool(aod_cfg.get("enabled", True)) and layer.get("aodVisible") is True:
+            warnings.append(
+                f"Layer '{layer['id']}': animation is paused/hidden in Wear OS AOD."
+            )
+        ET.SubElement(part, "Variant", mode="AMBIENT", target="alpha", value="0")
 
     def _build_manifest_xml(self, build, package_name):
         ET.register_namespace("android", ANDROID_NS)
