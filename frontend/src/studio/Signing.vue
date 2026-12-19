@@ -28,11 +28,12 @@ watch(
   (r, old) => {
     if (!r) return;
     const changed = r.id !== old?.id;
+    const platformManaged = r.platform === "wearos" || r.platform === "garmin";
     if (changed || !terms.value.region)
-      terms.value.region = r.region || (r.platform === "wearos" ? "GLOBAL" : "US");
+      terms.value.region = r.region || (platformManaged ? "GLOBAL" : "US");
     if (changed || !terms.value.publisher)
       terms.value.publisher =
-        r.publisher || (r.platform === "wearos" ? "Coowatch" : "");
+        r.publisher || (platformManaged ? "Coowatch" : "");
     if (apple.value) terms.value.price_minor = 0;
   },
   { immediate: true },
@@ -189,6 +190,40 @@ function approve() {
             </button>
           </form>
           <form @submit.prevent="freeze" v-if="checked && previous === current">
+            <div v-if="checked.result.diagnostics" class="panel">
+              <small
+                v-if="
+                  typeof checked.result.diagnostics.aod_on_pixel_ratio ===
+                  'number'
+                "
+              >
+                AOD On-Pixel Ratio ·
+                {{
+                  (checked.result.diagnostics.aod_on_pixel_ratio * 100).toFixed(
+                    1,
+                  )
+                }}%
+              </small>
+              <details
+                v-if="
+                  checked.result.diagnostics.devices &&
+                  Object.keys(checked.result.diagnostics.devices).length
+                "
+                open
+              >
+                <summary>Per-Device Memory Breakdown</summary>
+                <small
+                  v-for="(dev, devId) in checked.result.diagnostics.devices"
+                  :key="devId"
+                >
+                  {{ devId }} · {{ dev.bucket }} ·
+                  {{ Math.round(dev.estimated_bytes / 1024) }} /
+                  {{ Math.round(dev.limit_bytes / 1024) }} KB ({{
+                    (dev.ratio * 100).toFixed(1)
+                  }}%, {{ dev.status }})
+                </small>
+              </details>
+            </div>
             <p v-for="b in checked.result.blocks" :key="b" role="alert">
               {{ b }}
             </p>

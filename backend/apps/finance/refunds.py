@@ -57,6 +57,7 @@ def reverse(batch, row, data, source_key):
     snap = sale.submission.snapshot
     if (
         old.net_minor <= 0
+        or old.batch.template != batch.template
         or old.batch.author_id != batch.author_id
         or old.batch.publisher != batch.publisher
         or old.batch.currency != batch.currency

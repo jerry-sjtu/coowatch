@@ -2,18 +2,25 @@ import io
 import os
 import signal
 import struct
+import tempfile
 import threading
 import uuid
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from allauth.socialaccount.models import SocialAccount
 from django.core.management import call_command
-from django.test import SimpleTestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
+
+from apps.accounts.models import Admission, User
+from apps.finance.models import Dispute
+from apps.projects.models import Member, Project
 
 from .management.commands import worker as worker_cmd
 from .models import Asset
-from .services import verify
+from .services import MAX_SIZE, process_one, verify
 from .storage import upload_url
 
 
@@ -123,9 +130,11 @@ class ArchiveVerificationTests(SimpleTestCase):
             }
         )
         garmin_iq = make_zip({"manifest.xml": "<iq:manifest/>"})
+        garmin_prg = b"\xd0\x00\xd0\x00" + b"\x00" * 28
         self.assertEqual(verify("wearos", wearos_apk), wearos_apk)
         self.assertEqual(verify("wearos", wearos_aab), wearos_aab)
         self.assertEqual(verify("garmin", garmin_iq), garmin_iq)
+        self.assertEqual(verify("garmin", garmin_prg), garmin_prg)
 
         with self.assertRaisesMessage(ValueError, "invalid_package"):
             verify("wearos", make_zip({"AndroidManifest.xml": "<manifest/>"}))
@@ -133,6 +142,13 @@ class ArchiveVerificationTests(SimpleTestCase):
             verify("wearos", make_zip({"face.json": "{}"}))
         with self.assertRaisesMessage(ValueError, "invalid_package"):
             verify("garmin", make_zip({"res/raw/watchface.xml": "<WatchFace/>"}))
+        with self.assertRaisesMessage(ValueError, "invalid_package"):
+            verify("garmin", b"\xd0\x00\xd0\x00" + b"\x00" * 8)
+        with self.assertRaisesMessage(ValueError, "invalid_package"):
+            verify("garmin", b"\x00\x00\x00\x00" + b"\x00" * 32)
+        with patch("apps.assets.services.MAX_SIZE", 24):
+            with self.assertRaisesMessage(ValueError, "invalid_package"):
+                verify("garmin", b"\xd0\x00\xd0\x00" + b"\x00" * 28)
 
 
 class WorkerCommandTests(SimpleTestCase):
@@ -287,3 +303,103 @@ class WorkerCommandTests(SimpleTestCase):
 
         self.assertEqual(errors, [])
         self.assertEqual(ran, [True])
+
+
+@override_settings(S3_BUCKET="", SECURE_SSL_REDIRECT=False)
+class GarminAssetViewTests(TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(override_settings(PRIVATE_ROOT=Path(tmp.name)))
+
+        self.owner = User.objects.create_user(username="garmin_owner", first_name="Owner")
+        self.collab = User.objects.create_user(username="garmin_collab", first_name="Collab")
+        self.clients = {}
+        for u in (self.owner, self.collab):
+            ident = SocialAccount.objects.create(user=u, provider="github", uid=str(u.pk))
+            Admission.objects.create(
+                provider="github", uid=str(u.pk), bound_user=u, display_name=u.first_name
+            )
+            c = Client()
+            c.force_login(u)
+            s = c.session
+            s["identity"] = ident.pk
+            s.save()
+            self.clients[u] = c
+
+        resp = self.clients[self.owner].post(
+            "/api/v1/projects",
+            {"name": "GarminAssets"},
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.project_id = resp.json()["id"]
+        self.project = Project.objects.get(public_id=self.project_id)
+        Member.objects.create(project=self.project, user=self.collab, role="creator")
+
+    def _upload_garmin(self, raw):
+        init = self.clients[self.owner].post(
+            "/api/v1/assets/uploads",
+            {"project": self.project_id, "kind": "garmin", "size": len(raw)},
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(init.status_code, 201, init.content)
+        data = init.json()
+        put_res = self.clients[self.owner].put(
+            data["url"], raw, content_type="application/octet-stream"
+        )
+        self.assertEqual(put_res.status_code, 204)
+        comp = self.clients[self.owner].post(
+            f"/api/v1/assets/{data['id']}/complete",
+            {},
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        )
+        self.assertEqual(comp.status_code, 202)
+        self.assertTrue(process_one())
+        asset = Asset.objects.get(public_id=data["id"])
+        self.assertEqual(asset.state, "ready")
+        return asset
+
+    def test_upload_and_download_garmin_iq_and_prg_with_owner_and_frozen_guards(self):
+        iq_bytes = make_zip({"manifest.xml": "<iq:manifest/>"})
+        prg_bytes = b"\xd0\x00\xd0\x00" + b"\x01" * 28
+
+        iq_asset = self._upload_garmin(iq_bytes)
+        prg_asset = self._upload_garmin(prg_bytes)
+
+        # Collaborator cannot download garmin package assets
+        self.assertEqual(
+            self.clients[self.collab].get(f"/api/v1/assets/{iq_asset.public_id}/file").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.clients[self.collab].get(f"/api/v1/assets/{prg_asset.public_id}/file").status_code,
+            404,
+        )
+
+        # Owner downloads .iq and .prg with proper extension and octet-stream content type
+        dl_iq = self.clients[self.owner].get(f"/api/v1/assets/{iq_asset.public_id}/file")
+        self.assertEqual(dl_iq.status_code, 200)
+        self.assertEqual(dl_iq["Content-Type"], "application/octet-stream")
+        self.assertIn(f"{iq_asset.public_id}.iq", dl_iq["Content-Disposition"])
+        self.assertEqual(dl_iq.content, iq_bytes)
+
+        dl_prg = self.clients[self.owner].get(f"/api/v1/assets/{prg_asset.public_id}/file")
+        self.assertEqual(dl_prg.status_code, 200)
+        self.assertEqual(dl_prg["Content-Type"], "application/octet-stream")
+        self.assertIn(f"{prg_asset.public_id}.prg", dl_prg["Content-Disposition"])
+        self.assertEqual(dl_prg.content, prg_bytes)
+
+        # Frozen project blocks garmin asset downloads even for owner
+        Dispute.objects.create(project=self.project, author=self.owner, evidence="freeze-test")
+        self.assertEqual(
+            self.clients[self.owner].get(f"/api/v1/assets/{iq_asset.public_id}/file").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.clients[self.owner].get(f"/api/v1/assets/{prg_asset.public_id}/file").status_code,
+            404,
+        )

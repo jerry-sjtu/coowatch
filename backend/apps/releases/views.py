@@ -19,7 +19,7 @@ class Package(s.Serializer):
     revision = s.UUIDField(required=False, allow_null=True)
     project = s.UUIDField()
     artifact = s.UUIDField()
-    platform = s.ChoiceField(choices=("huawei", "apple", "wearos"))
+    platform = s.ChoiceField(choices=("huawei", "apple", "wearos", "garmin"))
     name = s.CharField(max_length=100)
     version = s.CharField(max_length=40)
     publisher = s.CharField(max_length=100, required=False, allow_blank=True)
@@ -28,7 +28,7 @@ class Package(s.Serializer):
     dependencies = s.CharField(max_length=300, required=False, allow_blank=True)
 
     def validate(self, data):
-        if data["platform"] == "wearos":
+        if data["platform"] in ("wearos", "garmin"):
             data["publisher"] = data.get("publisher") or "Coowatch"
             data["region"] = data.get("region") or "GLOBAL"
             return data
@@ -136,7 +136,7 @@ def workspace(request, id):
     from apps.studio.models import Variant
 
     member = membership(request, id)
-    platforms = ("apple", "huawei", "wearos")
+    platforms = ("apple", "huawei", "wearos", "garmin")
     token = cursor(request)
     if token:
         platforms = (

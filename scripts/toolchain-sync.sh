@@ -308,6 +308,15 @@ sync_ciq_sdk() {
   local dest_dir="${CIQ_SDK_DIR:-${TOOLCHAIN_CACHE_DIR}/ciq-sdk}"
   local stamp_file="${TOOLCHAIN_CACHE_DIR}/ciq-sdk.sha256"
   sync_archive "ciq-sdk" "${CIQ_SDK_KEY}" "${CIQ_SDK_SHA256}" "${dest_dir}" "${stamp_file}"
+  if [[ "${GARMIN_ENABLED}" == "1" ]]; then
+    if [[ ! -f "${dest_dir}/bin/monkeybrains.jar" ]]; then
+      err "ciq-sdk: missing ${dest_dir}/bin/monkeybrains.jar after extraction."
+      return 1
+    fi
+    log "ciq-sdk: verified ${dest_dir}/bin/monkeybrains.jar."
+  else
+    log "ciq-sdk: resolved SDK path ${dest_dir}."
+  fi
 }
 
 sync_wff_tools

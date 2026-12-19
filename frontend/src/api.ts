@@ -1,7 +1,72 @@
-import type { Build } from "./studio/types";
-export type Platform = "huawei" | "apple" | "wearos";
-export type BuildTargetFormat = "wearos_wff_apk" | "wearos_wff_aab";
+import type { Build, DeriveResult } from "./studio/types";
+export type Platform = "huawei" | "apple" | "wearos" | "garmin";
+export type BuildTargetFormat =
+  | "wearos_wff_apk"
+  | "wearos_wff_aab"
+  | "garmin_iq"
+  | "garmin_prg";
 export type BuildSigningMode = "debug" | "platform_store" | "platform_push";
+export type FinanceTemplate = "huawei-v1" | "garmin-v1";
+export interface ImportTemplateConfig {
+  header: string;
+  publishers: string[];
+}
+export interface ImportBatch {
+  id: string;
+  publisher: string;
+  period: string;
+  currency: string;
+  created: string;
+  simulation: boolean;
+  template?: FinanceTemplate;
+}
+export interface ImportLine {
+  id: string;
+  posting: string | null;
+  original?: string;
+  category?: string;
+  fee?: string;
+  number: number;
+  source: string;
+  external_id: string;
+  region: string;
+  sold_at: string;
+  gross_minor?: number | null;
+  commission_minor?: number | null;
+  net_minor: number;
+  refund_window_ends?: string | null;
+  status: string;
+  can_dismiss: boolean;
+  hold_batch: string | null;
+  reason: string;
+  snapshot: string | null;
+  version: string;
+  reference: string;
+}
+export interface ImportPreview extends ImportBatch {
+  lines: ImportLine[];
+  review: boolean;
+  total: number;
+  pending: number;
+  posted: number;
+  duplicates: number;
+  file_hash: string;
+  digest: string;
+}
+export interface ImportsResponse {
+  publishers: string[];
+  header: string;
+  templates?: Record<string, ImportTemplateConfig>;
+  batches: ImportBatch[];
+}
+export interface ImportCsvPayload {
+  template?: FinanceTemplate;
+  publisher: string;
+  period: string;
+  currency: string;
+  simulation: boolean;
+  csv: string;
+}
 export interface CreateBuildPayload {
   revision: string;
   target_format: BuildTargetFormat;
@@ -187,3 +252,23 @@ export function getBuild(buildId: string) {
 
 export const buildDownloadUrl = (buildId: string) =>
   "/api/v1/builds/" + buildId + "/download";
+
+export function deriveGarmin(
+  projectId: string,
+  sourcePlatform?: Platform,
+  key?: string,
+) {
+  return api<DeriveResult>(
+    "projects/" + projectId + "/studio/garmin/derive",
+    sourcePlatform ? { source_platform: sourcePlatform } : {},
+    key,
+  );
+}
+
+export function listImports() {
+  return api<ImportsResponse>("imports");
+}
+
+export function importCsv(payload: ImportCsvPayload, key?: string) {
+  return api<ImportPreview>("imports", payload, key);
+}

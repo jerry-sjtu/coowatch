@@ -30,6 +30,7 @@ class SourceLine(Entry):
     external_id = m.CharField(max_length=100)
     region = m.CharField(max_length=64)
     sold_at = m.DateTimeField(null=True)
+    gross_minor = m.BigIntegerField(null=True)
     net_minor = m.BigIntegerField()
     reason = m.CharField(max_length=300, blank=True)
     reviewer = m.ForeignKey(settings.AUTH_USER_MODEL, on_delete=m.PROTECT, null=True)

@@ -1,4 +1,5 @@
 import json
+import uuid
 
 from django.conf import settings
 from django.db import transaction
@@ -20,7 +21,7 @@ from apps.studio.signing import evidence, verify
 from config.api import Conflict, validate
 
 from .models import Listing, Publisher, PublisherLock, Submission
-from .timeline import ChannelTime, activate
+from .timeline import ChannelTime, activate, check_interval
 
 
 def operator(user, perm="catalog.verify_submission"):
@@ -131,6 +132,13 @@ class Submit(s.Serializer):
 def submit(request, id):
     data = validate(Submit, request)
     r = get_object_or_404(Release, public_id=id)
+    if r.platform == "garmin":
+        try:
+            data["external_id"] = str(uuid.UUID(data["external_id"]))
+        except (ValueError, AttributeError, TypeError):
+            raise s.ValidationError("Enter a valid Garmin Connect IQ App UUID")
+        if not data.get("evidence") or not data["evidence"].strip():
+            raise s.ValidationError("Please provide store receipt evidence")
     snap_id = data.pop("snapshot")
     snap_ref = get_object_or_404(Snapshot, public_id=snap_id, inspection__release=r)
     d = document(snap_ref)
@@ -143,7 +151,7 @@ def submit(request, id):
         enabled=True,
     )
     v = lock(get_object_or_404(Variant, project=r.project, platform=r.platform))
-    if r.platform == "huawei":
+    if r.platform in ("huawei", "garmin"):
         PublisherLock.acquire(d["publisher"])
     snap = get_object_or_404(
         Snapshot.objects.select_for_update(),
@@ -208,7 +216,7 @@ def decide(request, id):
     if ref.publisher.user_id == request.user.pk:
         raise PermissionDenied("Verification must be performed by another reviewer")
     v = lock(ref.listing.variant)
-    if ref.publisher.platform == "huawei":
+    if ref.publisher.platform in ("huawei", "garmin"):
         names = {ref.publisher.name}
         if data["accept"]:
             listing_ref = Listing.objects.select_related("live__publisher").get(
@@ -235,6 +243,20 @@ def decide(request, id):
         sub.start = now()
         if p.platform == "huawei":
             activate(sub, listing, data)
+        elif p.platform == "garmin":
+            sub.channel_start = data.get("channel_start") or sub.start
+            sub.channel_proof = data["reason"]
+            if listing.live_id:
+                old = Submission.objects.select_for_update().get(pk=listing.live_id)
+                old.channel_start = old.channel_start or old.start
+                old.channel_end = data.get("previous_end") or sub.channel_start
+                if old.channel_end > sub.channel_start:
+                    raise Conflict(
+                        "Previous release end time is later than the new release start time"
+                    )
+                check_interval(old, old.channel_start, old.channel_end)
+                old.save(update_fields=["channel_start", "channel_end"])
+            check_interval(sub, sub.channel_start, None)
         if listing.live_id:
             Submission.objects.filter(pk=listing.live_id).update(
                 end=sub.start, state="replaced"
@@ -270,7 +292,7 @@ def withdraw(request, id):
     if sub_ref.publisher.user_id != request.user.pk and not operator(request.user):
         raise PermissionDenied()
     lock(listing_ref.variant)
-    if sub_ref.publisher.platform == "huawei":
+    if sub_ref.publisher.platform in ("huawei", "garmin"):
         PublisherLock.acquire(sub_ref.publisher.name)
     listing = Listing.objects.select_for_update().get(pk=listing_ref.pk)
     sub = get_object_or_404(
@@ -285,6 +307,12 @@ def withdraw(request, id):
     if listing.live_id != sub.pk:
         raise Conflict("The live release has changed")
     sub.end = now()
+    if (
+        sub.publisher.platform == "garmin"
+        and sub.channel_start
+        and sub.channel_end is None
+    ):
+        sub.channel_end = sub.end
     sub.state = "withdrawn"
     sub.withdrawal = data["reason"]
     sub.save()

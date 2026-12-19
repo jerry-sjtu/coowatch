@@ -518,7 +518,7 @@ class Phase5AcceptanceTests(TestCase):
     # 1. R1 + R2: Platform config, geometry, and CFF v1/v2 schema lock
     def test_platform_geometry_and_schema_contracts(self):
         self.assertIn("wearos", settings.PILOT_ENABLED)
-        self.assertNotIn("garmin", settings.PILOT_ENABLED)
+        self.assertIn("garmin", settings.PILOT_ENABLED)
         self.assertIn("wearos", design.GEOMETRY)
         self.assertEqual(design.GEOMETRY["wearos"]["target"], "wearos-round-450")
         self.assertEqual(design.GEOMETRY["wearos"]["width"], 450)

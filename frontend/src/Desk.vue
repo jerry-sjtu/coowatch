@@ -1,7 +1,16 @@
 <script setup lang="ts">
-import { ref, onMounted, reactive } from "vue";
+import { computed, ref, onMounted, reactive } from "vue";
 import Operations from "./Operations.vue";
-import { api } from "./api";
+import {
+  api,
+  importCsv,
+  listImports,
+  type FinanceTemplate,
+  type ImportBatch,
+  type ImportLine,
+  type ImportPreview,
+  type ImportsResponse,
+} from "./api";
 type Candidate = {
   release: string;
   relist_of: string | null;
@@ -29,44 +38,9 @@ type Submission = Candidate & {
   review: boolean;
   withdraw: boolean;
 };
-type Batch = {
-  id: string;
-  publisher: string;
-  period: string;
-  currency: string;
-  created: string;
-  simulation: boolean;
-};
-type Line = {
-  id: string;
-  posting: string | null;
-  original?: string;
-  category?: string;
-  fee?: string;
-  number: number;
-  source: string;
-  external_id: string;
-  region: string;
-  sold_at: string;
-  net_minor: number;
-  status: string;
-  can_dismiss: boolean;
-  hold_batch: string | null;
-  reason: string;
-  snapshot: string | null;
-  version: string;
-  reference: string;
-};
-type Preview = Batch & {
-  lines: Line[];
-  review: boolean;
-  total: number;
-  pending: number;
-  posted: number;
-  duplicates: number;
-  file_hash: string;
-  digest: string;
-};
+type Batch = ImportBatch;
+type Line = ImportLine;
+type Preview = ImportPreview;
 type Statement = Batch & {
   total: number;
   lines: {
@@ -90,20 +64,47 @@ const tab = ref(0),
   notice = ref(""),
   sim = ref(false);
 const desk = ref<{ candidates: Candidate[]; submissions: Submission[] }>();
-const imports = ref<{
-  publishers: string[];
-  header: string;
-  batches: Batch[];
-}>();
+const imports = ref<ImportsResponse>();
 const batch = ref<Preview>();
 const bills = ref<Statement[]>([]);
 const form = reactive({
+  template: "huawei-v1" as FinanceTemplate,
   publisher: "",
   period: "",
   currency: "USD",
   simulation: true,
   csv: "",
 });
+const activeTemplate = computed(() => {
+  const tpl = imports.value?.templates?.[form.template];
+  if (tpl) return tpl;
+  if (form.template === "huawei-v1" && imports.value) {
+    return {
+      header: imports.value.header,
+      publishers: imports.value.publishers,
+    };
+  }
+  return { header: "", publishers: [] };
+});
+const availableTemplates = computed(() => {
+  const tpls = imports.value?.templates;
+  if (tpls) return Object.keys(tpls) as FinanceTemplate[];
+  return ["huawei-v1"] as FinanceTemplate[];
+});
+const hasAnyImportPublishers = computed(() => {
+  if (imports.value?.templates) {
+    return Object.values(imports.value.templates).some(
+      (t) => t.publishers.length > 0,
+    );
+  }
+  return Boolean(imports.value?.publishers.length);
+});
+function syncTemplatePublisher() {
+  const pubs = activeTemplate.value.publishers;
+  if (!pubs.includes(form.publisher)) {
+    form.publisher = pubs[0] || "";
+  }
+}
 const evidence = reactive<Record<string, string>>({}),
   external = reactive<Record<string, string>>({});
 const starts = reactive<Record<string, string>>({}),
@@ -145,8 +146,14 @@ async function refresh() {
   if (tab.value===3) revision.value++;
   if (tab.value === 0) desk.value = await api("publishing");
   if (tab.value === 1) {
-    imports.value = await api("imports");
-    form.publisher ||= imports.value?.publishers[0] || "";
+    imports.value = await listImports();
+    if (imports.value.templates && !activeTemplate.value.publishers.length) {
+      const firstWithPub = availableTemplates.value.find(
+        (t) => (imports.value?.templates?.[t]?.publishers.length ?? 0) > 0,
+      );
+      if (firstWithPub) form.template = firstWithPub;
+    }
+    syncTemplatePublisher();
   }
   if (tab.value === 2) {
     bills.value = [];
@@ -222,12 +229,12 @@ function review(b: Preview, l: Line, accept: boolean, resume = false, dismiss = 
 }
 function open(id: string) {
   run(async () => {
-    batch.value = await api("imports/" + id);
+    batch.value = await api<Preview>("imports/" + id);
   });
 }
 function upload() {
   run(async () => {
-    batch.value = await api("imports", form);
+    batch.value = await importCsv(form);
     await refresh();
   });
 }
@@ -275,14 +282,22 @@ onMounted(() => run(refresh));
             maxlength="100"
             v-model="external[c.snapshot]"
             :placeholder="
-              c.platform === 'apple' ? 'Config registration ID' : 'Huawei channel item ID'
+              c.platform === 'apple'
+                ? 'Config registration ID'
+                : c.platform === 'garmin'
+                  ? 'Connect IQ App UUID'
+                  : 'Huawei channel item ID'
             "
           />
           <input
             required
             maxlength="500"
             v-model="evidence[c.snapshot]"
-            placeholder="Release receipt or Safari test evidence ID"
+            :placeholder="
+              c.platform === 'garmin'
+                ? 'Connect IQ Store receipt or submission URL'
+                : 'Release receipt or Safari test evidence ID'
+            "
           />
           <button class="primary" :disabled="busy">
             {{ c.relist_of ? "Resubmit under Original Terms" : "Submit for Verification" }}
@@ -306,7 +321,7 @@ onMounted(() => run(refresh));
           <summary>Verify Digests</summary>
           Sign-off {{ r.digest }}<br />Package {{ r.artifact }}
         </details>
-        <template v-if="r.platform === 'huawei' && r.state !== 'rejected'">
+        <template v-if="(r.platform === 'huawei' || r.platform === 'garmin') && r.state !== 'rejected'">
           <p v-if="r.channel_start">
             Channel active {{ new Date(r.channel_start).toLocaleString() }} ·
             {{
@@ -359,16 +374,42 @@ onMounted(() => run(refresh));
       </article>
     </template>
     <template v-if="tab === 1 && imports">
-      <article class="panel" v-if="imports.publishers.length">
-        <h2>Import Huawei Redacted Report</h2>
+      <article class="panel" v-if="hasAnyImportPublishers">
+        <div class="row">
+          <h2>
+            {{
+              form.template === "garmin-v1"
+                ? "Import Garmin Connect IQ Report"
+                : "Import Huawei Redacted Report"
+            }}
+          </h2>
+          <select
+            v-model="form.template"
+            @change="syncTemplatePublisher"
+            aria-label="Import Template"
+          >
+            <option
+              v-for="tpl in availableTemplates"
+              :key="tpl"
+              :value="tpl"
+            >
+              {{ tpl === "garmin-v1" ? "Garmin (garmin-v1)" : "Huawei (huawei-v1)" }}
+            </option>
+          </select>
+        </div>
         <p>
-          UTF-8 CSV · Period in Beijing Time (UTC+8) · Amounts in minor currency units · Max 500 rows<br /><code>{{
-            imports.header
-          }}</code>
+          {{
+            form.template === "garmin-v1"
+              ? "UTF-8 CSV · Period in UTC · Amounts in minor currency units (net after 15% commission) · Max 500 rows"
+              : "UTF-8 CSV · Period in Beijing Time (UTC+8) · Amounts in minor currency units · Max 500 rows"
+          }}<br /><code>{{ activeTemplate.header }}</code>
         </p>
-        <form @submit.prevent="upload">
+        <p v-if="!activeTemplate.publishers.length">
+          No designated publisher identity for {{ form.template }}.
+        </p>
+        <form v-else @submit.prevent="upload">
           <select v-model="form.publisher" aria-label="Publisher">
-            <option v-for="p in imports.publishers" :key="p">{{ p }}</option>
+            <option v-for="p in activeTemplate.publishers" :key="p">{{ p }}</option>
           </select>
           <input
             required
@@ -396,7 +437,7 @@ onMounted(() => run(refresh));
         </form>
       </article>
       <p v-if="!imports.batches.length">
-        No reports yet. Designated Huawei publishers can import CSVs for line-by-line independent review.
+        No reports yet. Designated Huawei or Garmin publishers can import CSVs for line-by-line independent review.
       </p>
       <select
         v-else
@@ -407,14 +448,16 @@ onMounted(() => run(refresh));
       >
         <option value="" disabled>Select batch</option>
         <option v-for="b in imports.batches" :key="b.id" :value="b.id">
-          {{ b.simulation ? "Simulation" : "Official" }} · {{ b.publisher }} ·
-          {{ b.period }} {{ b.currency }} · {{ b.id.slice(0, 8) }}
+          {{ b.simulation ? "Simulation" : "Official" }} ·
+          {{ b.template || "huawei-v1" }} · {{ b.publisher }} · {{ b.period }}
+          {{ b.currency }} · {{ b.id.slice(0, 8) }}
         </option>
       </select>
       <article v-if="batch" class="panel">
         <h2>
           {{ batch.simulation ? "Simulation" : "Official Report" }} ·
-          {{ batch.publisher }} · {{ batch.period }}
+          {{ batch.template || "huawei-v1" }} · {{ batch.publisher }} ·
+          {{ batch.period }}
         </h2>
         <p>
           {{ batch.currency }} minor units · Gross {{ batch.total }} / Posted
@@ -430,6 +473,15 @@ onMounted(() => run(refresh));
             >#{{ l.number }} · {{ l.source || l.reference || "No source ID" }} ·
             {{ l.net_minor }} · {{ l.status }}</strong
           >
+          <div v-if="l.gross_minor !== undefined && l.gross_minor !== null">
+            Gross {{ l.gross_minor }} · Commission
+            {{ l.commission_minor ?? l.gross_minor - l.net_minor }} · Net
+            {{ l.net_minor }}
+            <span v-if="l.refund_window_ends">
+              · Refund window ends
+              {{ new Date(l.refund_window_ends).toLocaleString() }}
+            </span>
+          </div>
           <div>
             {{ l.external_id }} / {{ l.region }} /
             {{ l.sold_at || "No sale timestamp" }} {{ l.version }} {{ l.reason }}

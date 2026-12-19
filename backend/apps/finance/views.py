@@ -3,6 +3,7 @@
 import csv
 import io
 import re
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -25,30 +26,35 @@ from .models import Allocation, Batch, Posting, SourceLine
 from .refunds import reverse
 
 HEADER = "source_id,external_id,region,sold_at,net_minor"
+GARMIN_HEADER = "transaction_id,app_uuid,region,sold_at,gross_minor,net_minor"
 
 
-# The Huawei pilot uses a single settlement calendar regardless of CSV offsets.
+# The Huawei pilot uses UTC+8; Garmin Connect IQ uses UTC.
 SETTLEMENT_ZONE = timezone(timedelta(hours=8))
 
 
-def period_of(sold_at):
-    return sold_at.astimezone(SETTLEMENT_ZONE).strftime("%Y-%m")
+def settlement_zone(template="huawei-v1"):
+    return timezone.utc if template == "garmin-v1" else SETTLEMENT_ZONE
 
 
-def period_window(period):
-    start = datetime.strptime(period, "%Y-%m").replace(tzinfo=SETTLEMENT_ZONE)
+def period_of(sold_at, template="huawei-v1"):
+    return sold_at.astimezone(settlement_zone(template)).strftime("%Y-%m")
+
+
+def period_window(period, template="huawei-v1"):
+    start = datetime.strptime(period, "%Y-%m").replace(tzinfo=settlement_zone(template))
     end = (start + timedelta(days=32)).replace(day=1)
     return start, end
 
 
-def row_periods(period, sold_at):
-    return {period, period_of(sold_at)} if sold_at else {period}
+def row_periods(period, sold_at, template="huawei-v1"):
+    return {period, period_of(sold_at, template)} if sold_at else {period}
 
 
-def period_filter(periods, prefix=""):
+def period_filter(periods, prefix="", template="huawei-v1"):
     query = Q()
     for period in sorted(periods):
-        start, end = period_window(period)
+        start, end = period_window(period, template)
         query |= Q(**{f"{prefix}batch__period": period}) | Q(
             **{f"{prefix}sold_at__gte": start, f"{prefix}sold_at__lt": end}
         )
@@ -59,19 +65,84 @@ def reviewer(user):
     return operator(user, "finance.review_batch")
 
 
-def identities(user):
+def identities(user, platform="huawei"):
     return sorted(
         {
             p.name
             for p in Publisher.objects.filter(
-                user=user, platform="huawei", enabled=True
+                user=user, platform=platform, enabled=True
             )
             if authorized(p)
         }
     )
 
 
-def parse(raw, period):
+def parse_garmin(raw, period):
+    reader = csv.reader(io.StringIO(raw.lstrip("\ufeff"), newline=""), strict=True)
+    rows = []
+    try:
+        if next(reader) != GARMIN_HEADER.split(","):
+            raise ValueError
+        for i, row in enumerate(reader, 1):
+            tx_id, app_uuid, region, date, gross_raw, net_raw = [
+                field.strip() for field in row
+            ]
+            if (
+                i > 500
+                or not app_uuid
+                or not region
+                or not date
+                or len(region) > 64
+                or max(len(tx_id), len(app_uuid)) > 100
+                or not re.fullmatch(r"-?[0-9]{1,12}", gross_raw)
+                or any("\x00" in f for f in row)
+            ):
+                raise ValueError
+            normalized_uuid = str(uuid.UUID(app_uuid))
+            gross = int(gross_raw)
+            if gross == 0:
+                raise ValueError
+            sign = 1 if gross > 0 else -1
+            expected = sign * ((abs(gross) * 85 + 50) // 100)
+            if net_raw == "":
+                net = expected
+            else:
+                if not re.fullmatch(r"-?[0-9]{1,12}", net_raw):
+                    raise ValueError
+                net = int(net_raw)
+                if abs(net - expected) > 1 or (net > 0) - (net < 0) != sign:
+                    raise ValueError
+            sold = datetime.fromisoformat(date)
+            if (
+                sold.tzinfo is None
+                or period_of(sold, "garmin-v1") != period
+                or sold > now()
+            ):
+                raise ValueError
+            sold = sold.astimezone(timezone.utc)
+            rows.append(
+                {
+                    "number": i,
+                    "source": tx_id,
+                    "external_id": normalized_uuid,
+                    "region": region,
+                    "sold_at": sold,
+                    "gross_minor": gross,
+                    "net_minor": net,
+                }
+            )
+        if not rows:
+            raise ValueError
+    except (StopIteration, ValueError, OverflowError, csv.Error):
+        raise s.ValidationError(
+            f"Invalid Garmin CSV row {reader.line_num}; check header, UUID, UTC period, timezone, non-zero gross_minor, and 15% commission net_minor (max 500 rows)"
+        )
+    return rows
+
+
+def parse(raw, period, template="huawei-v1"):
+    if template == "garmin-v1":
+        return parse_garmin(raw, period)
     reader = csv.reader(io.StringIO(raw.lstrip("\ufeff"), newline=""), strict=True)
     rows = []
     try:
@@ -130,6 +201,11 @@ def digest(batch, rows):
                         r.external_id,
                         r.region,
                         r.sold_at.isoformat() if r.sold_at else "",
+                        *(
+                            [r.gross_minor]
+                            if batch.template != "huawei-v1"
+                            else []
+                        ),
                         r.net_minor,
                     ]
                     for r in rows
@@ -140,15 +216,23 @@ def digest(batch, rows):
 
 
 def key(batch, reference):
+    ns = "garmin-v1" if batch.template == "garmin-v1" else "huawei"
     return sha(
         canonical(
-            ["huawei", batch.simulation, batch.publisher, batch.period, reference]
+            [ns, batch.simulation, batch.publisher, batch.period, reference]
         )
     )
 
 
 def signature(row, currency):
-    return row.external_id, row.region, row.sold_at, row.net_minor, currency
+    return (
+        row.external_id,
+        row.region,
+        row.sold_at,
+        row.gross_minor,
+        row.net_minor,
+        currency,
+    )
 
 
 class Reconciliation:
@@ -156,6 +240,7 @@ class Reconciliation:
 
     def __init__(self, batch, rows, manual=""):
         self.batch = batch
+        template = batch.template
         references = {row.source for row in rows if row.source}
         if manual:
             references.add(manual)
@@ -163,15 +248,23 @@ class Reconciliation:
         # when their actual sale instant falls inside this settlement month.
         # Boundaries are UTC instants, including at a year rollover.
         periods = {batch.period} | {
-            period_of(row.sold_at) for row in rows if row.sold_at
+            period_of(row.sold_at, template) for row in rows if row.sold_at
         }
         peers = SourceLine.objects.filter(
-            period_filter(periods),
+            period_filter(periods, template=template),
             batch__publisher=batch.publisher,
             batch__simulation=batch.simulation,
+            batch__template=template,
             dismissed=False,
         )
-        fields = ("external_id", "region", "sold_at", "net_minor", "batch__currency")
+        fields = (
+            "external_id",
+            "region",
+            "sold_at",
+            "gross_minor",
+            "net_minor",
+            "batch__currency",
+        )
         self.signatures = defaultdict(set)
         self.holds = {}
         self.anonymous_holds = {}
@@ -180,7 +273,7 @@ class Reconciliation:
             Q(source__in=references) | Q(held=True)
         ).values_list("source", "held", "batch__public_id", "batch__period", *fields):
             item = tuple(values)
-            for month in row_periods(peer_period, values[2]):
+            for month in row_periods(peer_period, values[2], template):
                 if ref:
                     self.signatures[month, ref].add(item)
                 if held:
@@ -197,14 +290,15 @@ class Reconciliation:
             posting__reference__in=references
         ).values_list("posting__reference", "batch__period", "batch__author_id", *fields):
             item = tuple(values)
-            for month in row_periods(peer_period, values[2]):
+            for month in row_periods(peer_period, values[2], template):
                 self.posted[month, ref].add(item)
                 self.posted_authors[month, ref].add(author_id)
         self.intervals = defaultdict(list)
         self.unverified = set()
+        platform = "garmin" if template == "garmin-v1" else "huawei"
         candidates = Submission.objects.filter(
             publisher__name=batch.publisher,
-            publisher__platform="huawei",
+            publisher__platform=platform,
             external_id__in={r.external_id for r in rows},
             state__in=["live", "withdrawn", "replaced"],
         ).select_related("listing", "snapshot", "publisher")
@@ -221,7 +315,9 @@ class Reconciliation:
         return set().union(
             *(
                 self.posted[month, reference]
-                for month in row_periods(self.batch.period, row.sold_at)
+                for month in row_periods(
+                    self.batch.period, row.sold_at, self.batch.template
+                )
             )
         )
 
@@ -229,7 +325,9 @@ class Reconciliation:
         return set().union(
             *(
                 self.posted_authors[month, reference]
-                for month in row_periods(self.batch.period, row.sold_at)
+                for month in row_periods(
+                    self.batch.period, row.sold_at, self.batch.template
+                )
             )
         )
 
@@ -237,7 +335,9 @@ class Reconciliation:
         return set().union(
             *(
                 self.signatures[month, reference]
-                for month in row_periods(self.batch.period, row.sold_at)
+                for month in row_periods(
+                    self.batch.period, row.sold_at, self.batch.template
+                )
             )
         )
 
@@ -257,7 +357,9 @@ class Reconciliation:
         return user.pk not in self.posted_authors_for(row, row.source)
 
     def hold_origin(self, row, reference):
-        months = sorted(row_periods(self.batch.period, row.sold_at))
+        months = sorted(
+            row_periods(self.batch.period, row.sold_at, self.batch.template)
+        )
         for month in months:
             origin = self.holds.get((month, reference))
             if origin:
@@ -274,8 +376,9 @@ class Reconciliation:
         batch = self.batch
         if self.hold_origin(row, reference):
             return None, "Source on hold"
-        if row.sold_at and period_of(row.sold_at) != batch.period:
-            return None, "Period mismatch; re-import using Beijing Time (UTC+8)"
+        if row.sold_at and period_of(row.sold_at, batch.template) != batch.period:
+            cal = "UTC" if batch.template == "garmin-v1" else "Beijing Time (UTC+8)"
+            return None, f"Period mismatch; re-import using {cal}"
         if reference:
             fields = signature(row, batch.currency)
             old = self.posted_for(row, reference)
@@ -368,7 +471,14 @@ def preview(b, user):
                 "external_id": row.external_id,
                 "region": row.region,
                 "sold_at": row.sold_at,
+                "gross_minor": row.gross_minor,
                 "net_minor": row.net_minor,
+                "commission_minor": (row.gross_minor - row.net_minor)
+                if row.gross_minor is not None
+                else None,
+                "refund_window_ends": (row.sold_at + timedelta(hours=48)).isoformat()
+                if (b.template == "garmin-v1" and row.sold_at and row.net_minor > 0)
+                else None,
                 "status": status,
                 "can_dismiss": context.dismissible(row, user),
                 "hold_batch": context.hold_origin(row, row.source),
@@ -380,6 +490,7 @@ def preview(b, user):
         )
     return {
         "id": uid(b),
+        "template": b.template,
         "publisher": b.publisher,
         "period": b.period,
         "currency": b.currency,
@@ -396,16 +507,21 @@ def preview(b, user):
 
 
 class Import(s.Serializer):
+    template = s.ChoiceField(choices=("huawei-v1", "garmin-v1"), default="huawei-v1")
     publisher = s.CharField(max_length=100)
     period = s.RegexField(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
     currency = s.RegexField(r"^[A-Z]{3}$")
     simulation = s.BooleanField()
     csv = s.CharField(trim_whitespace=False, max_length=400000)
 
-    def validate_period(self, value):
-        if value < "0002-01" or value > period_of(now()):
-            raise s.ValidationError("Enter a valid period no later than the current month")
-        return value
+    def validate(self, data):
+        template = data.get("template", "huawei-v1")
+        value = data["period"]
+        if value < "0002-01" or value > period_of(now(), template):
+            raise s.ValidationError(
+                {"period": "Enter a valid period no later than the current month"}
+            )
+        return data
 
     def to_internal_value(self, data):
         # HTML checkboxes default to false in DRF when omitted.
@@ -419,18 +535,24 @@ class Import(s.Serializer):
 @api_view(["GET", "POST"])
 @transaction.atomic
 def imports(request):
-    names = identities(request.user)
+    huawei_names = identities(request.user, "huawei")
+    garmin_names = identities(request.user, "garmin")
     if request.method == "GET":
         qs = Batch.objects.order_by("-id")
         if not reviewer(request.user):
             qs = qs.filter(author=request.user)
         return Response(
             {
-                "publishers": names,
+                "publishers": huawei_names,
                 "header": HEADER,
+                "templates": {
+                    "huawei-v1": {"header": HEADER, "publishers": huawei_names},
+                    "garmin-v1": {"header": GARMIN_HEADER, "publishers": garmin_names},
+                },
                 "batches": [
                     {
                         "id": uid(b),
+                        "template": b.template,
                         "publisher": b.publisher,
                         "period": b.period,
                         "currency": b.currency,
@@ -442,16 +564,20 @@ def imports(request):
             }
         )
     data = validate(Import, request)
-    if data["publisher"] not in names:
+    template = data.pop("template")
+    allowed_names = garmin_names if template == "garmin-v1" else huawei_names
+    if data["publisher"] not in allowed_names:
         raise PermissionDenied()
     raw = data.pop("csv")
-    rows = parse(raw, data["period"])
+    rows = parse(raw, data["period"], template)
     PublisherLock.acquire(data["publisher"])
     batch, new = Batch.objects.get_or_create(
         **data,
         file_hash=sha(raw.encode()),
-        defaults={"author": request.user, "digest": ""},
+        defaults={"author": request.user, "digest": "", "template": template},
     )
+    if batch.template != template:
+        raise Conflict("This file was already imported under a different template")
     if batch.author != request.user:
         raise Conflict("This file was already imported by another publisher")
     if new:
@@ -521,9 +647,14 @@ def review(request, id):
             raise Conflict("Only non-held conflicting sources can be dismissed individually")
         existing = list(
             Posting.objects.select_related("line__batch").filter(
-                period_filter(row_periods(b.period, row.sold_at), prefix="line__"),
+                period_filter(
+                    row_periods(b.period, row.sold_at, b.template),
+                    prefix="line__",
+                    template=b.template,
+                ),
                 line__batch__publisher=b.publisher,
                 line__batch__simulation=b.simulation,
+                line__batch__template=b.template,
                 reference=row.source,
             )
         )

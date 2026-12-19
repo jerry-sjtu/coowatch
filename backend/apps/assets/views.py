@@ -23,7 +23,9 @@ from .services import MAX_SIZE
 
 class Upload(s.Serializer):
     project = s.UUIDField()
-    kind = s.ChoiceField(choices=("apple", "huawei", "wearos", "photo", "artwork"))
+    kind = s.ChoiceField(
+        choices=("apple", "huawei", "wearos", "garmin", "photo", "artwork")
+    )
     size = s.IntegerField(min_value=1, max_value=MAX_SIZE)
 
 
@@ -121,13 +123,13 @@ def download(request, id, proxy=False):
         Asset, project__member__user=request.user, public_id=id, state="ready"
     )
     platform_check(asset.kind)
-    if asset.kind in ("apple", "huawei", "wearos") and asset.project.frozen:
+    if asset.kind in ("apple", "huawei", "wearos", "garmin") and asset.project.frozen:
         raise Http404
     if proxy:
         if asset.kind != "artwork":
             raise Http404
     elif (
-        asset.kind in ("apple", "huawei", "wearos", "artwork")
+        asset.kind in ("apple", "huawei", "wearos", "garmin", "artwork")
         and not asset.project.member_set.filter(
             user=request.user, role="owner"
         ).exists()
@@ -165,6 +167,20 @@ def download(request, id, proxy=False):
             ("application/octet-stream", "aab")
             if is_aab
             else ("application/vnd.android.package-archive", "apk")
+        )
+    elif asset.kind == "garmin":
+        from apps.compiler.models import Build
+
+        is_iq = (
+            Build.objects.filter(
+                artifact=asset, target_format="garmin_iq"
+            ).exists()
+            or data.startswith(b"PK\x03\x04")
+        )
+        mime, ext = (
+            ("application/octet-stream", "iq")
+            if is_iq
+            else ("application/octet-stream", "prg")
         )
     else:
         mime, ext = {

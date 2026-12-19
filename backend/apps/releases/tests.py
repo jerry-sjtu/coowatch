@@ -22,6 +22,8 @@ from .models import Release
 
 
 def archive(kind, layout="apk"):
+    if kind == "garmin" and layout == "prg":
+        return b"\xd0\x00\xd0\x00" + b"COOWATCH_PRG_BIN"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as file:
         if kind == "wearos":
@@ -31,6 +33,8 @@ def archive(kind, layout="apk"):
             else:
                 file.writestr("AndroidManifest.xml", "<manifest/>")
                 file.writestr("res/raw/watchface.xml", "<WatchFace/>")
+        elif kind == "garmin":
+            file.writestr("manifest.xml", "<iq:manifest/>")
         else:
             file.writestr("description.xml" if kind == "huawei" else "face.json", "{}")
     return data.getvalue()
@@ -329,3 +333,58 @@ class Pilot(TestCase):
         self.assertIn("wearos", ws["enabled"])
         self.assertEqual(len(ws["releases"]), 1)
         self.assertEqual(ws["releases"][0]["platform"], "wearos")
+
+    @override_settings(PILOT_ENABLED={"huawei", "apple", "wearos", "garmin"})
+    def test_garmin_upload_download_and_release_registration(self):
+        self.login()
+        iq_id = self.upload("garmin", raw=archive("garmin", "iq"))
+        prg_id = self.upload("garmin", raw=archive("garmin", "prg"))
+
+        iq_resp = self.client.get(f"/api/v1/assets/{iq_id}/file")
+        self.assertEqual(iq_resp.status_code, 200)
+        self.assertEqual(iq_resp["Content-Type"], "application/octet-stream")
+        self.assertIn(".iq", iq_resp["Content-Disposition"])
+
+        prg_resp = self.client.get(f"/api/v1/assets/{prg_id}/file")
+        self.assertEqual(prg_resp.status_code, 200)
+        self.assertEqual(prg_resp["Content-Type"], "application/octet-stream")
+        self.assertIn(".prg", prg_resp["Content-Disposition"])
+
+        rel = self.post(
+            "releases",
+            {
+                "project": str(self.project.public_id),
+                "platform": "garmin",
+                "artifact": iq_id,
+                "name": "Tides Garmin",
+                "version": "1.0.0",
+            },
+        )
+        self.assertEqual(rel.status_code, 201, rel.content)
+        created = Release.objects.get(public_id=rel.json()["id"])
+        self.assertEqual(created.publisher, "Coowatch")
+        self.assertEqual(created.region, "GLOBAL")
+
+        ws = self.client.get(f"/api/v1/projects/{self.project.public_id}").json()
+        self.assertIn("garmin", ws["enabled"])
+        self.assertEqual(len(ws["releases"]), 1)
+        self.assertEqual(ws["releases"][0]["platform"], "garmin")
+
+        # Empty publisher/region defaults to Coowatch/GLOBAL, explicit values are preserved.
+        iq2_id = self.upload("garmin", raw=archive("garmin", "iq") + b"\x00")
+        rel2 = self.post(
+            "releases",
+            {
+                "project": str(self.project.public_id),
+                "platform": "garmin",
+                "artifact": iq2_id,
+                "name": "Tides Garmin Pro",
+                "version": "1.0.1",
+                "publisher": "Coowatch CIQ",
+                "region": "EU",
+            },
+        )
+        self.assertEqual(rel2.status_code, 201, rel2.content)
+        created2 = Release.objects.get(public_id=rel2.json()["id"])
+        self.assertEqual(created2.publisher, "Coowatch CIQ")
+        self.assertEqual(created2.region, "EU")

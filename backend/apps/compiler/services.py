@@ -11,6 +11,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils.timezone import now
@@ -22,6 +24,7 @@ from apps.releases.models import Release
 from apps.studio.design import forbidden_remix, sha, uid, validate_design
 from apps.studio.models import Task
 
+from .garmin import GarminCiqEmitter
 from .models import Build
 from .wearos import BuildError, WearOsWffEmitter, sanitize_package_name
 
@@ -192,6 +195,42 @@ def _prepare_keystore(signing_mode, tmp_path: Path):
     return ks_path, alias, ks_pass, key_pass, b64
 
 
+def _prepare_garmin_key(signing_mode, tmp_path: Path):
+    key_path = tmp_path / "garmin_developer_key.der"
+    if signing_mode == "platform_store":
+        b64 = settings.GARMIN_DEVELOPER_KEY_DER_B64
+        if not b64:
+            raise BuildError(
+                "missing_garmin_developer_key",
+                {"error": "missing_garmin_developer_key"},
+            )
+    elif signing_mode == "debug":
+        b64 = settings.GARMIN_DEBUG_KEY_DER_B64
+        if not b64:
+            private_key = rsa.generate_private_key(
+                public_exponent=65537, key_size=4096
+            )
+            raw_key = private_key.private_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            _write_secret_file(key_path, raw_key)
+            return key_path, ""
+    else:
+        raise BuildError("invalid_signing_mode", {"error": "invalid_signing_mode"})
+
+    try:
+        raw_key = base64.b64decode(b64, validate=True)
+    except Exception as exc:
+        raise BuildError(
+            "invalid_garmin_key_encoding",
+            {"error": "invalid_garmin_key_encoding"},
+        ) from exc
+    _write_secret_file(key_path, raw_key)
+    return key_path, b64
+
+
 def _package_bundle_module(base_apk: Path, base_zip: Path):
     with zipfile.ZipFile(base_apk, "r") as src, zipfile.ZipFile(
         base_zip, "w", compression=zipfile.ZIP_DEFLATED
@@ -302,13 +341,35 @@ def execute_build_task(job):
         "project", "variant", "revision", "author"
     ).get(task=job)
 
-    if build.variant.platform != "wearos" or not build.target_format.startswith("wearos_"):
+    platform = build.variant.platform
+    if not (
+        (platform == "wearos" and build.target_format.startswith("wearos_"))
+        or (platform == "garmin" and build.target_format.startswith("garmin_"))
+    ):
         return _fail_build(
             job,
             build,
-            {"error": "unsupported_platform", "platform": build.variant.platform},
+            {"error": "unsupported_platform", "platform": platform},
             "unsupported_platform",
         )
+
+    if platform == "garmin":
+        if build.signing_mode == "platform_push":
+            return _fail_build(
+                job,
+                build,
+                {"error": "invalid_signing_mode"},
+                "invalid_signing_mode",
+            )
+        if build.target_format == "garmin_prg" and (
+            build.signing_mode != "debug" or build.register_release
+        ):
+            return _fail_build(
+                job,
+                build,
+                {"error": "invalid_build_configuration"},
+                "invalid_build_configuration",
+            )
 
     assets, license_errors = revalidate_build(build)
     if license_errors:
@@ -340,224 +401,271 @@ def execute_build_task(job):
     diagnostics = {}
     ks_path = None
     secrets_list = ()
+    validation_token = ""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        project_dir = tmp_path / "wff"
         work_dir = tmp_path / "out"
-        project_dir.mkdir(parents=True, exist_ok=True)
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            diagnostics = WearOsWffEmitter().emit(
-                build, build.revision, assets, project_dir
-            )
-            ks_path, alias, ks_pass, key_pass, ks_b64 = _prepare_keystore(
-                build.signing_mode, tmp_path
-            )
-            secrets_list = tuple(
-                s for s in (ks_pass, key_pass, ks_b64, ks_b64.strip()) if s
-            )
-            sign_env = {
-                "COOWATCH_KS_PASS": ks_pass,
-                "COOWATCH_KEY_PASS": key_pass,
-            }
-
-            compiled_zip = work_dir / "compiled.zip"
-            manifest_path = project_dir / "AndroidManifest.xml"
-            _run(
-                [
-                    settings.ANDROID_AAPT2_BIN,
-                    "compile",
-                    "--dir",
-                    str(project_dir / "res"),
-                    "-o",
-                    str(compiled_zip),
-                ],
-                work_dir,
-                secrets_list=secrets_list,
-            )
-
-            if build.target_format == "wearos_wff_apk":
-                unaligned_apk = work_dir / "unaligned.apk"
-                aligned_apk = work_dir / "aligned.apk"
-                signed_apk = work_dir / "signed.apk"
-                _run(
-                    [
-                        settings.ANDROID_AAPT2_BIN,
-                        "link",
+            if platform == "garmin":
+                project_dir = tmp_path / "ciq"
+                project_dir.mkdir(parents=True, exist_ok=True)
+                diagnostics = GarminCiqEmitter().emit(
+                    build, build.revision, assets, project_dir
+                )
+                ks_path, key_b64 = _prepare_garmin_key(build.signing_mode, tmp_path)
+                secrets_list = tuple(s for s in (key_b64, key_b64.strip()) if s)
+                jungle_path = project_dir / "monkey.jungle"
+                if build.target_format == "garmin_prg":
+                    device_id = (build.target_devices or ["fenix847mm"])[0]
+                    output_artifact = work_dir / "watchface.prg"
+                    argv = [
+                        "java",
+                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                        "-jar",
+                        settings.GARMIN_MONKEYBRAINS_JAR,
                         "-o",
-                        str(unaligned_apk),
-                        "-I",
-                        settings.ANDROID_JAR_PATH,
-                        "--manifest",
-                        str(manifest_path),
-                        str(compiled_zip),
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-                _run(
-                    [
-                        settings.ANDROID_ZIPALIGN_BIN,
-                        "-p",
-                        "4",
-                        str(unaligned_apk),
-                        str(aligned_apk),
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-                _run(
-                    [
-                        settings.ANDROID_APKSIGNER_BIN,
-                        "sign",
-                        "--ks",
+                        str(output_artifact),
+                        "-f",
+                        str(jungle_path),
+                        "-d",
+                        device_id,
+                        "-y",
                         str(ks_path),
-                        "--ks-key-alias",
-                        alias,
-                        "--ks-pass",
-                        "env:COOWATCH_KS_PASS",
-                        "--key-pass",
-                        "env:COOWATCH_KEY_PASS",
-                        "--out",
-                        str(signed_apk),
-                        str(aligned_apk),
-                    ],
-                    work_dir,
-                    env_extra=sign_env,
-                    secrets_list=secrets_list,
-                )
-                validation_apk = signed_apk
-                output_artifact = signed_apk
+                        "-w",
+                    ]
+                else:
+                    output_artifact = work_dir / "watchface.iq"
+                    argv = [
+                        "java",
+                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                        "-jar",
+                        settings.GARMIN_MONKEYBRAINS_JAR,
+                        "-e",
+                        "-o",
+                        str(output_artifact),
+                        "-f",
+                        str(jungle_path),
+                        "-y",
+                        str(ks_path),
+                        "-w",
+                    ]
+                _run(argv, work_dir, secrets_list=secrets_list)
+                final_bytes = output_artifact.read_bytes()
             else:
-                base_apk = work_dir / "base.apk"
-                base_zip = work_dir / "base.zip"
-                unsigned_aab = work_dir / "unsigned.aab"
-                signed_aab = work_dir / "signed.aab"
+                project_dir = tmp_path / "wff"
+                project_dir.mkdir(parents=True, exist_ok=True)
+                diagnostics = WearOsWffEmitter().emit(
+                    build, build.revision, assets, project_dir
+                )
+                ks_path, alias, ks_pass, key_pass, ks_b64 = _prepare_keystore(
+                    build.signing_mode, tmp_path
+                )
+                secrets_list = tuple(
+                    s for s in (ks_pass, key_pass, ks_b64, ks_b64.strip()) if s
+                )
+                sign_env = {
+                    "COOWATCH_KS_PASS": ks_pass,
+                    "COOWATCH_KEY_PASS": key_pass,
+                }
+
+                compiled_zip = work_dir / "compiled.zip"
+                manifest_path = project_dir / "AndroidManifest.xml"
                 _run(
                     [
                         settings.ANDROID_AAPT2_BIN,
-                        "link",
-                        "--proto-format",
+                        "compile",
+                        "--dir",
+                        str(project_dir / "res"),
                         "-o",
-                        str(base_apk),
-                        "-I",
-                        settings.ANDROID_JAR_PATH,
-                        "--manifest",
-                        str(manifest_path),
                         str(compiled_zip),
                     ],
                     work_dir,
                     secrets_list=secrets_list,
                 )
-                _package_bundle_module(base_apk, base_zip)
-                _run(
-                    [
-                        "java",
-                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
-                        "-jar",
-                        settings.ANDROID_BUNDLETOOL_JAR,
-                        "build-bundle",
-                        f"--modules={base_zip}",
-                        f"--output={unsigned_aab}",
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-                shutil.copyfile(unsigned_aab, signed_aab)
-                _run(
-                    [
-                        settings.ANDROID_JARSIGNER_BIN,
-                        "-keystore",
-                        str(ks_path),
-                        "-storepass:env",
-                        "COOWATCH_KS_PASS",
-                        "-keypass:env",
-                        "COOWATCH_KEY_PASS",
-                        str(signed_aab),
-                        alias,
-                    ],
-                    work_dir,
-                    env_extra=sign_env,
-                    secrets_list=secrets_list,
-                )
-                comp_unaligned = work_dir / "companion-unaligned.apk"
-                comp_aligned = work_dir / "companion-aligned.apk"
-                comp_signed = work_dir / "companion-signed.apk"
-                _run(
-                    [
-                        settings.ANDROID_AAPT2_BIN,
-                        "link",
-                        "-o",
-                        str(comp_unaligned),
-                        "-I",
-                        settings.ANDROID_JAR_PATH,
-                        "--manifest",
-                        str(manifest_path),
-                        str(compiled_zip),
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-                _run(
-                    [
-                        settings.ANDROID_ZIPALIGN_BIN,
-                        "-p",
-                        "4",
-                        str(comp_unaligned),
-                        str(comp_aligned),
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-                _run(
-                    [
-                        settings.ANDROID_APKSIGNER_BIN,
-                        "sign",
-                        "--ks",
-                        str(ks_path),
-                        "--ks-key-alias",
-                        alias,
-                        "--ks-pass",
-                        "env:COOWATCH_KS_PASS",
-                        "--key-pass",
-                        "env:COOWATCH_KEY_PASS",
-                        "--out",
-                        str(comp_signed),
-                        str(comp_aligned),
-                    ],
-                    work_dir,
-                    env_extra=sign_env,
-                    secrets_list=secrets_list,
-                )
-                validation_apk = comp_signed
-                output_artifact = signed_aab
 
-            try:
-                val_proc = _run(
-                    [
-                        "java",
-                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
-                        "-jar",
-                        settings.ANDROID_VALIDATOR_PUSH_JAR,
-                        f"--apk_path={validation_apk}",
-                        f"--package_name={settings.WEAROS_HOST_PACKAGE}",
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-            except ToolError as exc:
-                diagnostics["error"] = "validator_failed"
-                diagnostics["validator_errors"] = exc.lines
-                return _fail_build(job, build, diagnostics, "validator_failed")
+                if build.target_format == "wearos_wff_apk":
+                    unaligned_apk = work_dir / "unaligned.apk"
+                    aligned_apk = work_dir / "aligned.apk"
+                    signed_apk = work_dir / "signed.apk"
+                    _run(
+                        [
+                            settings.ANDROID_AAPT2_BIN,
+                            "link",
+                            "-o",
+                            str(unaligned_apk),
+                            "-I",
+                            settings.ANDROID_JAR_PATH,
+                            "--manifest",
+                            str(manifest_path),
+                            str(compiled_zip),
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    _run(
+                        [
+                            settings.ANDROID_ZIPALIGN_BIN,
+                            "-p",
+                            "4",
+                            str(unaligned_apk),
+                            str(aligned_apk),
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    _run(
+                        [
+                            settings.ANDROID_APKSIGNER_BIN,
+                            "sign",
+                            "--ks",
+                            str(ks_path),
+                            "--ks-key-alias",
+                            alias,
+                            "--ks-pass",
+                            "env:COOWATCH_KS_PASS",
+                            "--key-pass",
+                            "env:COOWATCH_KEY_PASS",
+                            "--out",
+                            str(signed_apk),
+                            str(aligned_apk),
+                        ],
+                        work_dir,
+                        env_extra=sign_env,
+                        secrets_list=secrets_list,
+                    )
+                    validation_apk = signed_apk
+                    output_artifact = signed_apk
+                else:
+                    base_apk = work_dir / "base.apk"
+                    base_zip = work_dir / "base.zip"
+                    unsigned_aab = work_dir / "unsigned.aab"
+                    signed_aab = work_dir / "signed.aab"
+                    _run(
+                        [
+                            settings.ANDROID_AAPT2_BIN,
+                            "link",
+                            "--proto-format",
+                            "-o",
+                            str(base_apk),
+                            "-I",
+                            settings.ANDROID_JAR_PATH,
+                            "--manifest",
+                            str(manifest_path),
+                            str(compiled_zip),
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    _package_bundle_module(base_apk, base_zip)
+                    _run(
+                        [
+                            "java",
+                            f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                            "-jar",
+                            settings.ANDROID_BUNDLETOOL_JAR,
+                            "build-bundle",
+                            f"--modules={base_zip}",
+                            f"--output={unsigned_aab}",
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    shutil.copyfile(unsigned_aab, signed_aab)
+                    _run(
+                        [
+                            settings.ANDROID_JARSIGNER_BIN,
+                            "-keystore",
+                            str(ks_path),
+                            "-storepass:env",
+                            "COOWATCH_KS_PASS",
+                            "-keypass:env",
+                            "COOWATCH_KEY_PASS",
+                            str(signed_aab),
+                            alias,
+                        ],
+                        work_dir,
+                        env_extra=sign_env,
+                        secrets_list=secrets_list,
+                    )
+                    comp_unaligned = work_dir / "companion-unaligned.apk"
+                    comp_aligned = work_dir / "companion-aligned.apk"
+                    comp_signed = work_dir / "companion-signed.apk"
+                    _run(
+                        [
+                            settings.ANDROID_AAPT2_BIN,
+                            "link",
+                            "-o",
+                            str(comp_unaligned),
+                            "-I",
+                            settings.ANDROID_JAR_PATH,
+                            "--manifest",
+                            str(manifest_path),
+                            str(compiled_zip),
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    _run(
+                        [
+                            settings.ANDROID_ZIPALIGN_BIN,
+                            "-p",
+                            "4",
+                            str(comp_unaligned),
+                            str(comp_aligned),
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                    _run(
+                        [
+                            settings.ANDROID_APKSIGNER_BIN,
+                            "sign",
+                            "--ks",
+                            str(ks_path),
+                            "--ks-key-alias",
+                            alias,
+                            "--ks-pass",
+                            "env:COOWATCH_KS_PASS",
+                            "--key-pass",
+                            "env:COOWATCH_KEY_PASS",
+                            "--out",
+                            str(comp_signed),
+                            str(comp_aligned),
+                        ],
+                        work_dir,
+                        env_extra=sign_env,
+                        secrets_list=secrets_list,
+                    )
+                    validation_apk = comp_signed
+                    output_artifact = signed_aab
 
-            validation_token = parse_validation_token(val_proc.stdout, val_proc.stderr)
-            if build.signing_mode == "platform_push" and not validation_token:
-                diagnostics["error"] = "missing_validation_token"
-                diagnostics["validator_errors"] = [
-                    "validator-push-cli succeeded without returning a validationToken"
-                ]
-                return _fail_build(job, build, diagnostics, "missing_validation_token")
-            final_bytes = output_artifact.read_bytes()
+                try:
+                    val_proc = _run(
+                        [
+                            "java",
+                            f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                            "-jar",
+                            settings.ANDROID_VALIDATOR_PUSH_JAR,
+                            f"--apk_path={validation_apk}",
+                            f"--package_name={settings.WEAROS_HOST_PACKAGE}",
+                        ],
+                        work_dir,
+                        secrets_list=secrets_list,
+                    )
+                except ToolError as exc:
+                    diagnostics["error"] = "validator_failed"
+                    diagnostics["validator_errors"] = exc.lines
+                    return _fail_build(job, build, diagnostics, "validator_failed")
+
+                validation_token = parse_validation_token(val_proc.stdout, val_proc.stderr)
+                if build.signing_mode == "platform_push" and not validation_token:
+                    diagnostics["error"] = "missing_validation_token"
+                    diagnostics["validator_errors"] = [
+                        "validator-push-cli succeeded without returning a validationToken"
+                    ]
+                    return _fail_build(job, build, diagnostics, "missing_validation_token")
+                final_bytes = output_artifact.read_bytes()
         except BuildError as exc:
             merged_diag = {**diagnostics, **exc.diagnostics}
             return _fail_build(job, build, merged_diag, exc.code)
@@ -582,21 +690,28 @@ def execute_build_task(job):
                     asset = Asset.objects.create(
                         project=build.project,
                         author=build.author,
-                        kind="wearos",
+                        kind=platform,
                         state="ready",
                         size=len(final_bytes),
                         object_key=storage_key,
                         digest=sha(final_bytes),
                     )
                     release = None
-                    if build.register_release and build.signing_mode in (
-                        "platform_store",
-                        "platform_push",
-                    ):
+                    should_register = build.register_release and (
+                        (
+                            platform == "wearos"
+                            and build.signing_mode in ("platform_store", "platform_push")
+                        )
+                        or (
+                            platform == "garmin"
+                            and build.signing_mode == "platform_store"
+                        )
+                    )
+                    if should_register:
                         release = Release.objects.create(
                             project=build.project,
                             revision=build.revision,
-                            platform="wearos",
+                            platform=platform,
                             artifact=asset,
                             author=build.author,
                             name=build.project.name,

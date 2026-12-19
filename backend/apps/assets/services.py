@@ -45,6 +45,14 @@ def verify(kind, data):
                 return out.getvalue()
         except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as e:
             raise ValueError("invalid_photo") from e
+    if kind == "garmin" and not data.startswith(b"PK\x03\x04"):
+        if (
+            len(data) >= 16
+            and len(data) <= MAX_SIZE
+            and data[:4] == b"\xd0\x00\xd0\x00"
+        ):
+            return data
+        raise ValueError("invalid_package")
     # Inspect a bounded archive in memory. Never extract user-controlled paths.
     try:
         if not data.startswith(b"PK\x03\x04"):

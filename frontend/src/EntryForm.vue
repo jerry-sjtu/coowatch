@@ -14,6 +14,7 @@ const progress = ref(""),
   error = ref("");
 const apple = props.platform === "apple";
 const wearos = props.platform === "wearos";
+const garmin = props.platform === "garmin";
 const isPackage = props.mode === "register";
 const key = crypto.randomUUID();
 const binding = props.head;
@@ -43,7 +44,7 @@ async function save(event: Event) {
     }
     let path = "releases";
     if (isPackage) {
-      if (wearos) {
+      if (wearos || garmin) {
         if (!String(data.publisher || "").trim()) data.publisher = "Coowatch";
         if (!String(data.region || "").trim()) data.region = "GLOBAL";
       }
@@ -101,7 +102,15 @@ async function save(event: Event) {
         </button>
       </div>
       <p>
-        {{ apple ? "Apple Watch" : wearos ? "Wear OS" : "Huawei Watch" }} ·
+        {{
+          apple
+            ? "Apple Watch"
+            : wearos
+              ? "Wear OS"
+              : garmin
+                ? "Garmin"
+                : "Huawei Watch"
+        }} ·
         {{ release ? release.name + " / " + release.version : project.name }}
       </p>
       <fieldset :disabled="!!progress">
@@ -139,7 +148,7 @@ async function save(event: Event) {
                 maxlength="300"
             /></label>
           </template>
-          <template v-else-if="wearos">
+          <template v-else-if="wearos || garmin">
             <label
               >Publisher<input
                 name="publisher"
@@ -163,13 +172,28 @@ async function save(event: Event) {
           </template>
           <label class="wide"
             >Package ·
-            {{ apple ? ".watchface" : wearos ? ".apk / .aab" : ".hwt" }}, max 32
-            MB
+            {{
+              apple
+                ? ".watchface"
+                : wearos
+                  ? ".apk / .aab"
+                  : garmin
+                    ? ".iq / .prg"
+                    : ".hwt"
+            }}, max 32 MB
             <input
               name="file"
               type="file"
               required
-              :accept="apple ? '.watchface' : wearos ? '.apk,.aab' : '.hwt'"
+              :accept="
+                apple
+                  ? '.watchface'
+                  : wearos
+                    ? '.apk,.aab'
+                    : garmin
+                      ? '.iq,.prg'
+                      : '.hwt'
+              "
           /></label>
           <small class="wide"
             >Registered packages cannot be replaced. Use a new version number and re-test for updates.</small

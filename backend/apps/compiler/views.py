@@ -19,6 +19,7 @@ from apps.studio.design import forbidden_remix, sha, uid, validate_design
 from apps.studio.models import Revision, Task, Variant
 from config.api import Conflict, membership, validate, write_once
 
+from .garmin import GARMIN_DEVICES
 from .models import Build
 from .wearos import sanitize_package_name
 
@@ -90,16 +91,47 @@ def _create_build(request, id):
 
     target_format = data["target_format"]
     signing_mode = data["signing_mode"]
+    if variant.platform not in ("wearos", "garmin"):
+        raise s.ValidationError("Cloud compilation only supports Wear OS or Garmin")
     if target_format.startswith("garmin") and "garmin" not in settings.PILOT_ENABLED:
         raise s.ValidationError("Garmin target format is not enabled")
     if variant.platform == "wearos" and not target_format.startswith("wearos_"):
         raise s.ValidationError("Wear OS builds require a Wear OS target format")
     if variant.platform == "garmin" and not target_format.startswith("garmin_"):
         raise s.ValidationError("Garmin builds require a Garmin target format")
-    if variant.platform not in ("wearos", "garmin"):
-        raise s.ValidationError("Cloud compilation only supports Wear OS or Garmin")
     if target_format == "wearos_wff_aab" and signing_mode != "platform_store":
         raise s.ValidationError("wearos_wff_aab requires platform_store signing_mode")
+
+    if variant.platform == "garmin":
+        if signing_mode == "platform_push":
+            raise s.ValidationError("Garmin builds do not support platform_push signing_mode")
+        if target_format == "garmin_prg":
+            if signing_mode != "debug":
+                raise s.ValidationError("garmin_prg requires debug signing_mode")
+            if data.get("register_release") is True:
+                raise s.ValidationError("garmin_prg cannot register a release")
+            if "target_devices" in data:
+                target_devices = data["target_devices"]
+                if len(target_devices) != 1 or target_devices[0] not in GARMIN_DEVICES:
+                    raise s.ValidationError(
+                        "garmin_prg requires exactly one valid Garmin target device"
+                    )
+            else:
+                target_devices = ["fenix847mm"]
+        else:
+            if "target_devices" in data:
+                target_devices = list(dict.fromkeys(data["target_devices"]))
+                if not target_devices or any(
+                    dev not in GARMIN_DEVICES for dev in target_devices
+                ):
+                    raise s.ValidationError(
+                        "garmin_iq requires a non-empty list of valid Garmin target devices"
+                    )
+            else:
+                target_devices = list(GARMIN_DEVICES.keys())
+    else:
+        target_devices = data.get("target_devices") or ["wearos-round-450"]
+
     if signing_mode in ("platform_store", "platform_push"):
         owner(member)
 
@@ -113,7 +145,6 @@ def _create_build(request, id):
 
     version_name = data.get("version_name") or f"1.0.{revision.seq}"
     version_code = data.get("version_code") or max(1, revision.seq)
-    target_devices = data.get("target_devices") or ["wearos-round-450"]
     package_name = sanitize_package_name(member.project)
 
     def create():
@@ -217,11 +248,13 @@ def download(request, id):
     data = storage.read(build.artifact.object_key, MAX_SIZE)
     if sha(data) != build.artifact.digest:
         raise Conflict("File verification failed")
-    ext, mime = (
-        ("aab", "application/octet-stream")
-        if build.target_format == "wearos_wff_aab"
-        else ("apk", "application/vnd.android.package-archive")
-    )
+    format_mime = {
+        "wearos_wff_aab": ("aab", "application/octet-stream"),
+        "wearos_wff_apk": ("apk", "application/vnd.android.package-archive"),
+        "garmin_iq": ("iq", "application/octet-stream"),
+        "garmin_prg": ("prg", "application/octet-stream"),
+    }
+    ext, mime = format_mime[build.target_format]
     slug = (
         re.sub(r"[^a-zA-Z0-9._-]+", "-", build.project.slug or "watchface").strip("-")
         or "watchface"
