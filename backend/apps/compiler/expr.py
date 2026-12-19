@@ -100,6 +100,10 @@ def compile_expression_wearos(
         if isinstance(node, ast.Call):
             fname = node.func.id
             args = [emit(arg) for arg in node.args]
+            if fname == "min":
+                return f"(({args[0]}) < ({args[1]}) ? ({args[0]}) : ({args[1]}))"
+            if fname == "max":
+                return f"(({args[0]}) > ({args[1]}) ? ({args[0]}) : ({args[1]}))"
             return f"{fname}({', '.join(args)})"
         raise ValueError("Unsupported AST node")
 

@@ -90,6 +90,10 @@ class ExpressionCompilerTests(TestCase):
         )
         self.assertIn("[BATTERY_PERCENT]", bb_expr)
         self.assertIn("[HOUR_0_23]", bb_expr)
+        self.assertNotIn("max(", bb_expr)
+        self.assertNotIn("min(", bb_expr)
+        self.assertIn(" > ", bb_expr)
+        self.assertIn(" < ", bb_expr)
         self.assertTrue(any("body_battery" in w for w in bb_warnings))
 
         # Dynamic denominator emits zero guard
@@ -808,7 +812,7 @@ class Phase7MipAndCffV2Tests(TestCase):
 
             xml_txt = (out / "res" / "raw" / "watchface.xml").read_text(encoding="utf-8")
             self.assertIn("clamp(round(([STEP_COUNT] + ([STEP_COUNT] / 100))), 0, 999)", xml_txt)
-            self.assertIn("min([STEP_COUNT], 10000)", xml_txt)
+            self.assertIn("(([STEP_COUNT]) &lt; (10000) ? ([STEP_COUNT]) : (10000))", xml_txt)
 
         # Duplicate explicit slotId raises BuildError
         dup_layers = [

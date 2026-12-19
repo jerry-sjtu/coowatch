@@ -219,16 +219,16 @@ function aodPaint(l: Layer) {
 }
 function isVisibleInMode(l: Layer) {
   if (!props.aod) return true;
-  if (l.type === "animation") return false;
   if (l.type === "hand" && l.unit === "second") return false;
   if (props.mipColors) return true;
+  if (l.type === "animation") return false;
   if (props.design.aod?.enabled === false) return false;
   return l.aodVisible === true && l.aodStyle !== "hide";
 }
 function animationFrameAsset(l: Layer): string | undefined {
   const frames = l.frames || [];
   if (!frames.length) return undefined;
-  if (props.freezeAnimation) return frames[0];
+  if (props.freezeAnimation || (props.aod && props.mipColors)) return frames[0];
   const { ss } = parseClock(props.clock);
   const fps = l.fps ?? 4;
   const idx = (ss * fps) % frames.length;

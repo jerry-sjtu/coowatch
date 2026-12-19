@@ -879,14 +879,27 @@ def sync_apply(request, id, platform):
     if existing_receipt and existing_receipt.result:
         rev = write_once(request, Revision, lambda: None)
         draft = Draft.objects.filter(variant=target_variant, author=request.user).first()
-        _, warnings = (
-            map_cff_to_platform(rev.source, platform)
-            if rev.source_id
-            else (rev.cff, [])
-        )
         parent_cff = rev.parent.cff if rev.parent_id else template(platform)
+        if rev.source_id:
+            proposed_cff, warnings = map_cff_to_platform(rev.source, platform)
+            prev_source = None
+            cursor_rev = rev.parent
+            seen_ids = set()
+            while cursor_rev and cursor_rev.pk not in seen_ids:
+                seen_ids.add(cursor_rev.pk)
+                if cursor_rev.source_id and cursor_rev.source.variant_id == rev.source.variant_id:
+                    prev_source = cursor_rev.source
+                    break
+                cursor_rev = cursor_rev.parent
+            base_cff = (
+                map_cff_to_platform(prev_source, platform)[0]
+                if prev_source
+                else template(platform)
+            )
+        else:
+            base_cff, proposed_cff, warnings = parent_cff, rev.cff, []
         changed_layers, preserved_overrides = _compute_sync_diff(
-            parent_cff, parent_cff, rev.cff, rev.cff
+            base_cff, parent_cff, proposed_cff, rev.cff
         )
         return Response(
             {
@@ -914,6 +927,7 @@ def sync_apply(request, id, platform):
     if (has_expected_head and expected_head != uid(target_variant.head)) or ctx[
         "conflicts"
     ]:
+        transaction.set_rollback(True)
         return Response(
             {
                 "code": "HEAD_CHANGED",

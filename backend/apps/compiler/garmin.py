@@ -922,13 +922,6 @@ class GarminCiqEmitter:
             )
             for b in active_buckets
         }
-        bucket_has_low = {
-            b: any(
-                GARMIN_DEVICES[d]["bucket"] == b and profiles[d]["low_memory_mode"]
-                for d in target_devices
-            )
-            for b in active_buckets
-        }
 
         written_bucket_res = {}
         dev_resource_dir = {}
@@ -1557,6 +1550,16 @@ class CoowatchApp extends Application.AppBase {
             if ltype == "complication":
                 warnings.append(
                     f"Complication '{layer['id']}' mapped to Garmin App Properties configurable slot."
+                )
+                raw_provider = layer.get("defaultProvider", "BATTERY")
+                if raw_provider in ("DATE", "NEXT_EVENT"):
+                    _, mapped_binding = _COMPLICATION_PROVIDER_TO_OPTION[raw_provider]
+                    warnings.append(
+                        f"Complication '{layer['id']}' defaultProvider '{raw_provider}' has no direct Garmin slot option; mapped to '{mapped_binding}'."
+                    )
+            elif ltype == "animation" and aod_enabled and layer.get("aodVisible") is True:
+                warnings.append(
+                    f"Layer '{layer['id']}': animation is paused/hidden in Garmin AMOLED AOD."
                 )
             active_lines.extend(
                 self._emit_layer_mc(

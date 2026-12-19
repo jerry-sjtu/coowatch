@@ -996,26 +996,37 @@ class WearOsWffEmitter:
         )
         ET.SubElement(slot, "BoundingBox", x="0", y="0", width=str(w), height=str(h))
         comp = ET.SubElement(slot, "Complication", type=slot_type)
-        part = ET.SubElement(
-            comp, "PartText", x="0", y="0", width=str(w), height=str(h)
-        )
-        text_el = ET.SubElement(part, "Text", align="CENTER")
-        font_size = str(max(12, round(h * 0.28)))
-        font_el = ET.SubElement(
-            text_el,
-            "Font",
-            family="SYNC_TO_DEVICE",
-            size=font_size,
-            color=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
-        )
-        tpl = ET.SubElement(font_el, "Template")
-        if slot_type == "LONG_TEXT":
-            tpl.text = "%s %s"
-            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TITLE]")
-            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
+        if slot_type in ("SMALL_IMAGE", "MONOCHROMATIC_IMAGE"):
+            part = ET.SubElement(
+                comp, "PartImage", x="0", y="0", width=str(w), height=str(h)
+            )
+            img_tag = (
+                "[COMPLICATION.MONOCHROMATIC_IMAGE]"
+                if slot_type == "MONOCHROMATIC_IMAGE"
+                else "[COMPLICATION.SMALL_IMAGE]"
+            )
+            ET.SubElement(part, "Image", resource=img_tag)
         else:
-            tpl.text = "%s"
-            ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
+            part = ET.SubElement(
+                comp, "PartText", x="0", y="0", width=str(w), height=str(h)
+            )
+            text_el = ET.SubElement(part, "Text", align="CENTER")
+            font_size = str(max(12, round(h * 0.28)))
+            font_el = ET.SubElement(
+                text_el,
+                "Font",
+                family="SYNC_TO_DEVICE",
+                size=font_size,
+                color=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
+            )
+            tpl = ET.SubElement(font_el, "Template")
+            if slot_type == "LONG_TEXT":
+                tpl.text = "%s %s"
+                ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TITLE]")
+                ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
+            else:
+                tpl.text = "%s"
+                ET.SubElement(tpl, "Parameter", expression="[COMPLICATION.TEXT]")
         _append_aod_variants(slot, layer, aod_cfg)
 
     def _emit_animation(self, scene, layer, aod_cfg, frame_resources, warnings):

@@ -727,3 +727,60 @@ class MasterSyncAndPhase7CffV2Tests(StudioSetup, TestCase):
             {"source_platform": "wearos", "expected_head": h_rev},
             status=400,
         )
+
+    def test_sync_apply_409_rolls_back_phantom_variant_and_replay_preserves_overrides(self):
+        # 1. Create wearos mainline so garmin does NOT exist yet.
+        w_draft = self.studio(self.a, "wearos")["draft"]
+        w_rev1 = self.submit(self.a, self.save(self.a, w_draft))["id"]
+        self.assertFalse(
+            Variant.objects.filter(project=self.project, platform="garmin").exists()
+        )
+        # 2. Send stale expected_head -> 409 HEAD_CHANGED must roll back get_or_create().
+        self.post(
+            self.a,
+            f"{self.base}/studio/garmin/sync",
+            {"source_platform": "wearos", "expected_head": w_rev1},
+            status=409,
+        )
+        self.assertFalse(
+            Variant.objects.filter(project=self.project, platform="garmin").exists()
+        )
+        # 3. Initial sync to garmin, then override day color on garmin, change clock color on wearos.
+        sync1 = self.post(
+            self.a,
+            f"{self.base}/studio/garmin/sync",
+            {"source_platform": "wearos", "expected_head": None},
+            status=201,
+        )
+        g_draft = self.studio(self.a, "garmin")["draft"]
+        for l in g_draft["cff"]["layers"]:
+            if l["id"] == "day":
+                l["color"] = "#FFAA00"
+        g_rev2 = self.submit(self.a, self.save(self.a, g_draft))["id"]
+
+        w_draft2 = self.studio(self.a, "wearos")["draft"]
+        for l in w_draft2["cff"]["layers"]:
+            if l["id"] == "clock":
+                l["color"] = "#00EEFF"
+        self.submit(self.a, self.save(self.a, w_draft2))
+
+        idem = "sync-replay-overrides-key"
+        first = self.post(
+            self.a,
+            f"{self.base}/studio/garmin/sync",
+            {"source_platform": "wearos", "expected_head": g_rev2},
+            key=idem,
+            status=201,
+        )
+        replay = self.post(
+            self.a,
+            f"{self.base}/studio/garmin/sync",
+            {"source_platform": "wearos", "expected_head": g_rev2},
+            key=idem,
+            status=201,
+        )
+        self.assertEqual(first["id"], replay["id"])
+        self.assertIn("clock", first["changed_layers"])
+        self.assertIn("day", first["preserved_overrides"])
+        self.assertEqual(first["changed_layers"], replay["changed_layers"])
+        self.assertEqual(first["preserved_overrides"], replay["preserved_overrides"])

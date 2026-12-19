@@ -117,12 +117,30 @@ function setChoice(key: string, val: string) {
   void loadPreview();
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return "[" + value.map(canonicalJson).join(",") + "]";
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return (
+      "{" +
+      Object.keys(obj)
+        .sort()
+        .map((k) => JSON.stringify(k) + ":" + canonicalJson(obj[k]))
+        .join(",") +
+      "}"
+    );
+  }
+  return JSON.stringify(value);
+}
+
 const isAlreadyUpToDate = computed(() => {
   if (!preview.value) return false;
   return (
     preview.value.head.id !== null &&
-    JSON.stringify(preview.value.merged.cff) ===
-      JSON.stringify(preview.value.head.cff)
+    canonicalJson(preview.value.merged.cff) ===
+      canonicalJson(preview.value.head.cff)
   );
 });
 
