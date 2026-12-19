@@ -18,17 +18,25 @@ QUEUES = {
 }
 
 
+def _has_active_transaction():
+    return any(
+        conn.in_atomic_block for conn in connections.all(initialized_only=True)
+    )
+
+
 def consume(take, once, stop):
     try:
         while not stop.is_set():
-            close_old_connections()
+            if not _has_active_transaction():
+                close_old_connections()
             worked = take()
             if once:
                 return
             if not worked:
                 stop.wait(1)
     finally:
-        connections.close_all()
+        if not _has_active_transaction():
+            connections.close_all()
 
 
 class Command(BaseCommand):
