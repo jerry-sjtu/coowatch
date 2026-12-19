@@ -139,6 +139,13 @@ def work(request, slug):
                     url=f"/api/v1/deliveries/{uid(row)}/face.watchface?"
                     + urlencode(profile(d)),
                 )
+            elif d["platform"] == "garmin":
+                result.update(
+                    action="OPEN_GARMIN",
+                    search=d["name"],
+                    app_uuid=row.external_id,
+                    url=f"https://apps.garmin.com/apps/{row.external_id}",
+                )
             else:
                 result.update(action="SEARCH_HUAWEI", search=d["name"])
     return Response(result)

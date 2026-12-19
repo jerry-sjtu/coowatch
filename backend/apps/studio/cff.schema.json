@@ -95,7 +95,7 @@
       "properties": {
         "schemaVersion": { "const": 2 },
         "profileVersion": { "const": 1 },
-        "target": { "enum": ["wearos-round-450", "huawei-round-pilot", "apple-photos-pilot"] },
+        "target": { "enum": ["wearos-round-450", "garmin-round-454", "huawei-round-pilot", "apple-photos-pilot"] },
         "theme": { "$ref": "#/definitions/theme" },
         "aod": { "$ref": "#/definitions/aodConfig" },
         "layers": {

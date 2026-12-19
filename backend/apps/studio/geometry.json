@@ -2,6 +2,7 @@
  "huawei":{"target":"huawei-round-pilot","width":466,"height":466,"radius":0.5},
  "apple":{"target":"apple-photos-pilot","width":396,"height":484,"radius":0.21},
  "wearos":{"target":"wearos-round-450","width":450,"height":450,"radius":0.5},
+ "garmin":{"target":"garmin-round-454","width":454,"height":454,"radius":0.5},
  "strokes":[[0,0,0.53,0],[0.53,0,0.53,0.5],[0.53,0.5,0.53,1],[0,1,0.53,1],[0,0.5,0,1],[0,0,0,0.5],[0,0.5,0.53,0.5]],
  "digits":["012345","12","01643","01623","5612","05623","056432","012","0123456","560123"],
  "appleClock":{"id":"clock","type":"time","anchor":[0.5,0.23],"format":"HH:mm","size":0.16,"color":"#FFFFFF","locked":true}

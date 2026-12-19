@@ -1,4 +1,5 @@
 import base64
+from datetime import timedelta
 from io import BytesIO
 
 from django.db import transaction
@@ -126,6 +127,12 @@ def operations(request):
         project = post.submission.publisher.project
         terms = document(post.submission.snapshot)
         payment = getattr(a, "settlement", None)
+        refund_window_ends = (
+            post.line.sold_at + timedelta(hours=48)
+            if batch.template == "garmin-v1" and post.line.sold_at
+            else None
+        )
+        in_refund_window = bool(refund_window_ends and now() < refund_window_ends)
         entries.append(
             dict(
                 id=uid(a),
@@ -152,6 +159,8 @@ def operations(request):
                 digest=payment.digest if payment else "",
                 paid_at=payment.paid if payment else None,
                 received_at=payment.received if payment else None,
+                refund_window_ends=refund_window_ends,
+                in_refund_window=in_refund_window,
             )
         )
     return Response(
@@ -234,6 +243,15 @@ def payment(request, id):
             raise Conflict("Settlement paused due to active ownership dispute")
         if blocked_sales([post]):
             raise Conflict("Source conflict or hold active; resolve via independent review first")
+        if (
+            action in ("prepare", "pay", "confirm_paid")
+            and post.line.batch.template == "garmin-v1"
+            and post.line.sold_at
+            and now() < post.line.sold_at + timedelta(hours=48)
+        ):
+            raise Conflict(
+                "Sale is within Garmin's 48-hour refund window; settlement unlocks after 48 hours"
+            )
         record = Settlement.objects.select_for_update().filter(allocation=a).first()
         due = a.amount + (a.refunds.aggregate(total=Sum("amount"))["total"] or 0)
         amount = data["amount"]

@@ -288,6 +288,34 @@ class ToolchainSyncTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("GARMIN_ENABLED=1 requires CIQ_SDK_KEY", res.stderr)
 
+    def test_garmin_ciq_fails_when_enabled_and_monkeybrains_missing_in_archive(self) -> None:
+        bad_ciq, bad_sha = make_zip({"Devices/fenix847mm/compiler.json": b'{"id":"fenix847mm"}'})
+        self._put_r2_object("coowatch-private", "toolchain/ciq-bad.zip", bad_ciq)
+        res = self._run_sync(
+            {
+                "TOOLCHAIN_R2_PREFIX": "toolchain",
+                "GARMIN_ENABLED": "1",
+                "CIQ_SDK_KEY": "ciq-bad.zip",
+                "CIQ_SDK_SHA256": bad_sha,
+            }
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("bin/monkeybrains.jar", res.stderr)
+
+    def test_garmin_ciq_uses_preinstalled_ciq_sdk_dir_without_r2_key(self) -> None:
+        custom_sdk = self.root / "custom-ciq-sdk"
+        (custom_sdk / "bin").mkdir(parents=True)
+        (custom_sdk / "bin" / "monkeybrains.jar").write_bytes(b"preinstalled")
+        res = self._run_sync(
+            {
+                "GARMIN_ENABLED": "1",
+                "CIQ_SDK_DIR": str(custom_sdk),
+            }
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Connect IQ SDK already present", res.stdout)
+        self.assertEqual(self._read_calls(), [])
+
     def test_tar_symlink_and_hardlink_escapes_blocked(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()

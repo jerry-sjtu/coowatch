@@ -53,11 +53,12 @@ const session = ref<Session>();
 const project = ref<Project>();
 const workspace = ref<Workspace>();
 const platform = ref<Platform>("huawei");
-const platforms: Platform[] = ["huawei", "apple", "wearos"];
+const platforms: Platform[] = ["huawei", "apple", "wearos", "garmin"];
 const names: Record<Platform, string> = {
   huawei: "Huawei Watch",
   apple: "Apple Watch",
   wearos: "Wear OS",
+  garmin: "Garmin",
 };
 const accounts: Record<string, string> = {
   google: "Google",
@@ -467,7 +468,7 @@ onUnmounted(() => {
           />
           <section class="studio" v-if="workspace && (!editing || !enabled)">
             <div class="art">
-              <Dial :round="platform === 'huawei' || platform === 'wearos'" />
+              <Dial :round="platform === 'huawei' || platform === 'wearos' || platform === 'garmin'" />
               <div class="caption">Design Preview · Not Tested</div>
             </div>
             <div>
@@ -493,7 +494,9 @@ onUnmounted(() => {
                       ? "Upload a .watchface file, then verify the installation flow in iPhone Safari."
                       : platform === "wearos"
                         ? "Run a Wear OS Cloud Build in the editor or upload an .apk / .aab package, then log real-device display results."
-                        : "Upload a .hwt file, then log real-device display results and channel trial submissions."
+                        : platform === "garmin"
+                          ? "Run a Garmin Cloud Build in the editor or upload a .iq / .prg package, then log real-device display results."
+                          : "Upload a .hwt file, then log real-device display results and channel trial submissions."
                   }}
                 </p>
               </div>
@@ -522,7 +525,9 @@ onUnmounted(() => {
                         ? "Open .watchface"
                         : r.platform === "wearos"
                           ? "Download .apk / .aab"
-                          : "Download .hwt"
+                          : r.platform === "garmin"
+                            ? "Download .iq / .prg"
+                            : "Download .hwt"
                     }}</a
                   >
                   <button @click="form = { mode: 'test', release: r }">

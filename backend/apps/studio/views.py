@@ -8,20 +8,31 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 from django.views.decorators.http import require_POST
+from rest_framework import serializers as s
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
+from apps.projects.models import Project
 from apps.releases.views import allowed
-from config.api import Conflict, membership
+from config.api import Conflict, membership, validate, write_once
 from config.pagination import before, cursor, page
 
 from .collaboration import link_data, owner, shareable
-from .design import artwork, canonical, sha, template, uid
+from .design import (
+    artwork,
+    canonical,
+    derive_garmin_cff,
+    forbidden_remix,
+    sha,
+    template,
+    uid,
+    validate_design,
+)
 from .jobs import info, quota
-from .models import Draft, Link, Proposal, Revision, Task, Variant
+from .models import Draft, Link, Proposal, Reference, Revision, Task, Variant
 from .render import png, read_asset, render, themed
 from .signing import snapshot_info
-from .versions import compare, draft_info, invalidate
+from .versions import compare, draft_info, invalidate, set_draft
 
 
 def version(r):
@@ -149,7 +160,11 @@ def studio(request, id, platform):
         defaults={"cff": v.head.cff if v.head else template(platform), "base": v.head},
     )
     other = (
-        Variant.objects.filter(project=project, platform__in=settings.PILOT_ENABLED)
+        Variant.objects.filter(
+            project=project,
+            platform__in=settings.PILOT_ENABLED,
+            head__isnull=False,
+        )
         .exclude(pk=v.pk)
         .first()
     )
@@ -275,3 +290,117 @@ def export(request, id):
     response = HttpResponse(bundle.getvalue(), content_type="application/zip")
     response["Content-Disposition"] = f'attachment; filename="coowatch-v{r.seq}.zip"'
     return response
+
+
+class DeriveGarminForm(s.Serializer):
+    source_platform = s.ChoiceField(
+        choices=("wearos", "huawei", "apple"), required=False, allow_null=True
+    )
+
+
+@api_view(["POST"])
+@transaction.atomic
+def derive_garmin(request, id):
+    member = membership(request, id, True)
+    owner(member)
+    allowed("garmin")
+    project = Project.objects.select_for_update().get(pk=member.project_id)
+    if project.frozen:
+        raise Conflict(
+            "Project is frozen; derivation is disabled during an active dispute"
+        )
+    data = validate(DeriveGarminForm, request)
+    garmin_variant, _ = Variant.objects.select_for_update().get_or_create(
+        project=project, platform="garmin"
+    )
+    source_platform = data.get("source_platform")
+
+    def create():
+        if garmin_variant.head_id is not None or garmin_variant.seq > 0:
+            raise Conflict("Garmin variant has already been derived or initialized")
+        if source_platform:
+            src_variant = Variant.objects.filter(
+                project=project, platform=source_platform, head__isnull=False
+            ).first()
+            if not src_variant:
+                raise Conflict(
+                    f"No committed {source_platform} version available to derive from"
+                )
+        else:
+            src_variant = None
+            for plat in ("wearos", "huawei", "apple"):
+                src_variant = Variant.objects.filter(
+                    project=project, platform=plat, head__isnull=False
+                ).first()
+                if src_variant:
+                    break
+            if not src_variant:
+                raise Conflict("No committed variant available to derive from")
+        source_revision = Revision.objects.select_related("variant").get(
+            pk=src_variant.head_id
+        )
+        source_assets = validate_design(source_revision.variant, source_revision.cff)
+        if forbidden_remix(source_revision):
+            raise s.ValidationError("Cross-platform reuse requires a remix license")
+        for asset in source_assets.values():
+            if asset.state != "ready":
+                raise s.ValidationError("Referenced asset is not ready")
+            lic = getattr(asset, "license", None)
+            if not lic:
+                raise s.ValidationError(
+                    "Asset license is required for cross-platform derivation"
+                )
+            if lic.expires and lic.expires <= now():
+                raise s.ValidationError(
+                    "Asset license expired; please remove or replace it"
+                )
+            if not lic.remix:
+                raise s.ValidationError(
+                    "Cross-platform reuse requires a remix license"
+                )
+
+        derived_cff, _ = derive_garmin_cff(source_revision)
+        garmin_assets = validate_design(garmin_variant, derived_cff)
+        garmin_variant.seq += 1
+        rev = Revision.objects.create(
+            variant=garmin_variant,
+            author=request.user,
+            seq=garmin_variant.seq,
+            parent=None,
+            source=source_revision,
+            main=True,
+            cff=derived_cff,
+            digest=sha(canonical(derived_cff)),
+            note=f"Derived from {source_revision.variant.platform} v{source_revision.seq}",
+            minutes=0,
+        )
+        contributors = {request.user.pk}
+        contributors.update(source_revision.contributors.values_list("pk", flat=True))
+        for layer, asset in garmin_assets.items():
+            Reference.objects.create(revision=rev, asset=asset, layer=layer)
+            contributors.add(asset.author_id)
+        rev.contributors.add(*contributors)
+        garmin_variant.head = rev
+        garmin_variant.save()
+        draft, created = Draft.objects.select_for_update().get_or_create(
+            variant=garmin_variant,
+            author=request.user,
+            defaults={"cff": rev.cff, "base": rev, "source": source_revision},
+        )
+        if not created:
+            set_draft(draft, rev.cff, rev, source_revision)
+        return rev
+
+    rev = write_once(request, Revision, create)
+    draft = Draft.objects.filter(variant=garmin_variant, author=request.user).first()
+    _, warnings = derive_garmin_cff(rev.source) if rev.source_id else (rev.cff, [])
+    return Response(
+        {
+            "id": uid(rev),
+            "variant": uid(garmin_variant),
+            "draft": draft_info(draft) if draft else None,
+            "revision": version(rev),
+            "warnings": warnings,
+        },
+        201,
+    )

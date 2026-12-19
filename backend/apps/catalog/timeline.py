@@ -34,7 +34,7 @@ def check_interval(sub, start, end):
     if not start or (end and end <= start):
         raise Conflict("Please verify channel start and end timestamps")
     others = Submission.objects.filter(
-        publisher__platform="huawei",
+        publisher__platform=sub.publisher.platform,
         publisher__name=sub.publisher.name,
         external_id=sub.external_id,
         listing__region=sub.listing.region,
@@ -97,7 +97,10 @@ def confirm(request, id):
         public_id=id,
         start__isnull=False,
     )
-    if ref.publisher.user_id == request.user.pk or ref.publisher.platform != "huawei":
+    if ref.publisher.user_id == request.user.pk or ref.publisher.platform not in (
+        "huawei",
+        "garmin",
+    ):
         raise PermissionDenied()
     v = ref.listing.variant
     Project.objects.select_for_update().get(pk=v.project_id)
@@ -108,7 +111,10 @@ def confirm(request, id):
         pk=ref.pk,
         start__isnull=False,
     )
-    if sub.publisher.user_id == request.user.pk or sub.publisher.platform != "huawei":
+    if sub.publisher.user_id == request.user.pk or sub.publisher.platform not in (
+        "huawei",
+        "garmin",
+    ):
         raise PermissionDenied()
     start = data.get("channel_start", sub.channel_start)
     end = data.get("channel_end")

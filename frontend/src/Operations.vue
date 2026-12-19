@@ -7,6 +7,7 @@ type Entry = {
   name:string; party:string; due:number; paid:number; state:string;
   conflict:boolean; authorized:number|null; frozen:boolean; can_pay:boolean; can_receive:boolean; posting:string;
   source:string; batch:string; snapshot:string; digest:string; paid_at:string; received_at:string;
+  refund_window_ends?:string|null; in_refund_window?:boolean;
 };
 type Desk = {
   entries:Entry[]; projects:Project[]; review:boolean;
@@ -115,17 +116,21 @@ onMounted(()=>run());
           <a :href="'/api/v1/allocations/'+r.id+'/proof'" target="_blank" rel="noopener">View Proof</a> SHA-256 {{r.digest}}</p>
         </details>
         <p v-if="r.conflict">Source amount/data conflict or source on hold. Settlement paused; contact a reviewer.</p>
+        <p v-if="r.in_refund_window" role="status">
+          Within Garmin 48-hour refund window; settlement unlocks after
+          {{ r.refund_window_ends ? new Date(r.refund_window_ends).toLocaleString() : "48 hours" }}.
+        </p>
         <p v-if="r.state==='reconcile'">Originally pending {{r.authorized}}; net after refund {{r.due}}. Verify the original transfer before paying again.</p>
         <nav v-if="!r.frozen && !r.conflict">
           <template v-if="r.can_pay && r.state==='reconcile'">
             <label>Already transferred original amount; upload redacted proof
-              <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="upload(r,$event)"/>
+              <input type="file" accept="image/jpeg,image/png" :disabled="busy || r.in_refund_window" @change="upload(r,$event)"/>
             </label>
             <button :disabled="busy" @click="settle(r,'confirm_unpaid')">Verify Unpaid</button>
           </template>
-          <button v-if="r.can_pay && r.due && (r.state==='confirmed'||r.state==='void')" :disabled="busy" @click="settle(r,'prepare')">Move to Pending Payout</button>
+          <button v-if="r.can_pay && r.due && (r.state==='confirmed'||r.state==='void')" :disabled="busy || r.in_refund_window" @click="settle(r,'prepare')">Move to Pending Payout</button>
           <label v-if="r.can_pay && r.state==='pending'">Paid offline; upload redacted proof
-            <input type="file" accept="image/jpeg,image/png" :disabled="busy" @change="upload(r,$event)"/>
+            <input type="file" accept="image/jpeg,image/png" :disabled="busy || r.in_refund_window" @change="upload(r,$event)"/>
           </label>
           <button v-if="r.can_receive && r.state==='paid'" :disabled="busy" @click="settle(r,'receive')">Confirm Receipt {{r.paid}}</button>
         </nav>

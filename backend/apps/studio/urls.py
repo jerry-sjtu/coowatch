@@ -16,6 +16,7 @@ urlpatterns = [
         {"section": "assets"},
     ),
     path("revisions/<uuid:id>/comments/page", views.thread),
+    path("projects/<uuid:id>/studio/garmin/derive", views.derive_garmin),
     path("projects/<uuid:id>/studio/<str:platform>", views.studio),
     path("projects/<uuid:id>/invites", team.issue),
     path("projects/<uuid:id>/assets/<uuid:asset_id>/license", team.license_asset),

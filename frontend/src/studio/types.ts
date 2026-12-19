@@ -53,26 +53,41 @@ export interface Design {
   aod?: AodConfig;
   layers: Layer[];
 }
+export interface GarminDeviceDiagnostic {
+  bucket: string;
+  estimated_bytes: number;
+  limit_bytes: number;
+  ratio: number;
+  status: "ok" | "warning" | "error" | string;
+}
+export interface BuildDiagnostics {
+  package_name?: string;
+  target_devices?: string[];
+  buckets?: string[];
+  error?: string;
+  errors?: string[];
+  warnings?: string[];
+  validator_errors?: string[];
+  license_errors?: string[];
+  aod_on_pixel_ratio?: number;
+  devices?: Record<string, GarminDeviceDiagnostic>;
+  release_error?: string;
+  [key: string]: unknown;
+}
 export interface Build {
   id: string;
   revision: string;
+  platform?: string;
   target_format: string;
   signing_mode: string;
+  target_devices?: string[];
   state: string;
   package_name: string;
   version_name: string;
   version_code: number;
+  register_release?: boolean;
   validation_token: string;
-  diagnostics: {
-    error?: string;
-    errors?: string[];
-    warnings?: string[];
-    validator_errors?: string[];
-    license_errors?: string[];
-    aod_on_pixel_ratio?: number;
-    release_error?: string;
-    [key: string]: unknown;
-  };
+  diagnostics: BuildDiagnostics;
   compiler_version: string;
   artifact: string | null;
   release: string | null;
@@ -110,7 +125,15 @@ export interface Job {
     blocks?: string[];
     warnings?: string[];
     test?: string;
+    diagnostics?: BuildDiagnostics;
   };
+}
+export interface DeriveResult {
+  id: string;
+  variant: string;
+  draft: Draft;
+  revision: Version;
+  warnings: string[];
 }
 export interface Snapshot {
   id: string;
@@ -151,6 +174,7 @@ export interface Studio {
   draft: Draft;
   template: Design;
   other: Version | null;
+  sources?: Partial<Record<"huawei" | "apple" | "wearos" | "garmin", Version>>;
   current: Version | null;
   count: number;
   minutes: number;

@@ -5,6 +5,7 @@ import {
   ApiError,
   buildDownloadUrl,
   createBuild,
+  deriveGarmin,
   listBuilds,
   type BuildSigningMode,
   type BuildTargetFormat,
@@ -58,7 +59,9 @@ const tab = ref("Design"),
   busy = ref(false);
 const owner = props.project.role === "owner",
   apple = props.platform === "apple",
-  wearos = props.platform === "wearos";
+  wearos = props.platform === "wearos",
+  garmin = props.platform === "garmin",
+  cloudBuildEnabled = wearos || garmin;
 const active = ref("clock"),
   clock = ref("08:08"),
   day = ref("28"),
@@ -73,6 +76,7 @@ const building = ref(false);
 const buildVersion = ref("");
 let lastAutoBuildVersion = "";
 const buildError = ref("");
+const deriveWarnings = ref<string[]>([]);
 let buildPollTimer = 0;
 let unmounted = false;
 const note = ref(""),
@@ -153,9 +157,9 @@ function undo() {
   }
 }
 async function loadBuilds() {
-  if (!wearos || unmounted) return;
+  if (!cloudBuildEnabled || unmounted) return;
   try {
-    const result = await listBuilds(props.project.id, "wearos");
+    const result = await listBuilds(props.project.id, props.platform);
     if (unmounted) return;
     builds.value = result;
     scheduleBuildPoll();
@@ -165,7 +169,7 @@ async function loadBuilds() {
 }
 function scheduleBuildPoll() {
   clearTimeout(buildPollTimer);
-  if (!wearos || unmounted) return;
+  if (!cloudBuildEnabled || unmounted) return;
   if (builds.value.some((b) => b.state === "queued" || b.state === "running")) {
     buildPollTimer = window.setTimeout(async () => {
       if (unmounted) return;
@@ -201,7 +205,7 @@ async function triggerBuild(
       revision: head.value.id,
       target_format,
       signing_mode,
-      target_devices: ["wearos-round-450"],
+      ...(wearos ? { target_devices: ["wearos-round-450"] } : {}),
       version_name,
       version_code: head.value.seq,
       register_release,
@@ -412,7 +416,34 @@ function platformLabel(target?: string) {
   if (!target) return "Other";
   if (target.startsWith("apple")) return "Apple";
   if (target.startsWith("wearos")) return "Wear OS";
+  if (target.startsWith("garmin")) return "Garmin";
   return "Huawei";
+}
+function sourcePlatformOf(target?: string): Platform | undefined {
+  if (!target) return undefined;
+  if (target.startsWith("apple")) return "apple";
+  if (target.startsWith("wearos")) return "wearos";
+  if (target.startsWith("garmin")) return "garmin";
+  return "huawei";
+}
+async function deriveFromOther() {
+  if (!garmin || !owner || !data.value?.other || data.value.head || !synced.value)
+    return;
+  const sourcePlatform = sourcePlatformOf(data.value.other.cff.target);
+  const sourceLabel = platformLabel(data.value.other.cff.target);
+  await run(async () => {
+    const result = await deriveGarmin(props.project.id, sourcePlatform);
+    draft.value = result.draft;
+    cloud.value = clone(result.draft);
+    stack.value = [];
+    deriveWarnings.value = result.warnings || [];
+    await refresh();
+    syncActive();
+    emit("sync");
+    notice.value = deriveWarnings.value.length
+      ? `Derived Garmin variant from ${sourceLabel} with ${deriveWarnings.value.length} warning(s)`
+      : `Derived Garmin variant from ${sourceLabel}`;
+  });
 }
 function layerIcon(type: Layer["type"]) {
   return {
@@ -654,6 +685,13 @@ function diff(before?: Design, after?: Design) {
       <button v-if="problem && !conflict" @click="save">Resync</button>
     </p>
     <p role="status" class="notice" v-if="notice">{{ notice }}</p>
+    <div v-if="deriveWarnings.length" class="notice" role="status">
+      <div class="row">
+        <strong>Derivation Warnings</strong>
+        <button class="plain" @click="deriveWarnings = []">Dismiss</button>
+      </div>
+      <p v-for="(w, wi) in deriveWarnings" :key="'dw-' + wi">{{ w }}</p>
+    </div>
     <template v-if="data && draft">
       <div class="panel" v-if="conflict && cloud">
         <h3>Edits detected in another window</h3>
@@ -692,6 +730,14 @@ function diff(before?: Design, after?: Design) {
               <img :src="'/api/v1/themes/' + platform + '/' + k" alt="" />
             </button>
           </div>
+          <button
+            v-if="garmin && owner && !data.head && data.other"
+            class="primary"
+            :disabled="!synced || busy"
+            @click="deriveFromOther"
+          >
+            Derive from {{ platformLabel(data.other.cff.target) }}
+          </button>
           <button v-if="data.other" @click="copyOther">
             Reuse {{ platformLabel(data.other.cff.target) }} Background
           </button>
@@ -822,7 +868,9 @@ function diff(before?: Design, after?: Design) {
                 ? "Apple Photos Base · System time read-only"
                 : wearos
                   ? "Wear OS Round · 450 × 450"
-                  : "Huawei Round · 466 × 466"
+                  : garmin
+                    ? "Garmin Round · 454 × 454"
+                    : "Huawei Round · 466 × 466"
             }}
             · {{ aod ? "AOD preview" : "Simulated preview" }}</small
           >
@@ -1245,11 +1293,14 @@ function diff(before?: Design, after?: Design) {
           <button v-if="head" :disabled="!synced || busy" @click="submit(true)">
             Submit Proposal
           </button>
-          <template v-if="wearos">
-            <h3>Wear OS Cloud Build</h3>
+          <template v-if="wearos || garmin">
+            <h3>
+              {{ garmin ? "Garmin Connect IQ Cloud Build" : "Wear OS Cloud Build" }}
+            </h3>
             <p v-if="buildError" role="alert">{{ buildError }}</p>
             <small v-if="!head"
-              >Save a mainline version first to trigger a Wear OS build.</small
+              >Save a mainline version first to trigger a
+              {{ garmin ? "Garmin" : "Wear OS" }} build.</small
             >
             <template v-else>
               <label
@@ -1258,25 +1309,49 @@ function diff(before?: Design, after?: Design) {
                   maxlength="40"
                   :placeholder="'1.0.' + head.seq"
               /></label>
-              <button
-                :disabled="!synced || busy || building"
-                @click="triggerBuild('wearos_wff_apk', 'debug', false)"
-              >
-                {{ building ? "Queueing…" : "Build Debug .apk" }}
-              </button>
-              <template v-if="owner">
+              <template v-if="wearos">
                 <button
-                  class="primary"
                   :disabled="!synced || busy || building"
-                  @click="triggerBuild('wearos_wff_aab', 'platform_store', true)"
+                  @click="triggerBuild('wearos_wff_apk', 'debug', false)"
                 >
-                  Build Signed .aab (Store)
+                  {{ building ? "Queueing…" : "Build Debug .apk" }}
+                </button>
+                <template v-if="owner">
+                  <button
+                    class="primary"
+                    :disabled="!synced || busy || building"
+                    @click="triggerBuild('wearos_wff_aab', 'platform_store', true)"
+                  >
+                    Build Signed .aab (Store)
+                  </button>
+                  <button
+                    :disabled="!synced || busy || building"
+                    @click="triggerBuild('wearos_wff_apk', 'platform_push', true)"
+                  >
+                    Build Signed .apk (Push)
+                  </button>
+                </template>
+              </template>
+              <template v-else>
+                <button
+                  :disabled="!synced || busy || building"
+                  @click="triggerBuild('garmin_prg', 'debug', false)"
+                >
+                  {{ building ? "Queueing…" : "Build Debug .prg" }}
                 </button>
                 <button
                   :disabled="!synced || busy || building"
-                  @click="triggerBuild('wearos_wff_apk', 'platform_push', true)"
+                  @click="triggerBuild('garmin_iq', 'debug', false)"
                 >
-                  Build Signed .apk (Push)
+                  Build Debug .iq
+                </button>
+                <button
+                  v-if="owner"
+                  class="primary"
+                  :disabled="!synced || busy || building"
+                  @click="triggerBuild('garmin_iq', 'platform_store', true)"
+                >
+                  Build Signed .iq (Store)
                 </button>
               </template>
             </template>
@@ -1293,6 +1368,25 @@ function diff(before?: Design, after?: Design) {
                 >AOD On-Pixel Ratio ·
                 {{ (b.diagnostics.aod_on_pixel_ratio * 100).toFixed(1) }}%</small
               >
+              <details
+                v-if="
+                  b.diagnostics?.devices &&
+                  Object.keys(b.diagnostics.devices).length
+                "
+                open
+              >
+                <summary>Per-Device Memory Estimates</summary>
+                <small
+                  v-for="(dev, devId) in b.diagnostics.devices"
+                  :key="devId"
+                >
+                  {{ devId }} · {{ dev.bucket }} ·
+                  {{ Math.round(dev.estimated_bytes / 1024) }} /
+                  {{ Math.round(dev.limit_bytes / 1024) }} KB ({{
+                    (dev.ratio * 100).toFixed(1)
+                  }}%, {{ dev.status }})
+                </small>
+              </details>
               <p
                 v-if="b.diagnostics?.error"
                 role="alert"
@@ -1323,7 +1417,15 @@ function diff(before?: Design, after?: Design) {
                 v-if="b.artifact && (b.signing_mode === 'debug' || owner)"
                 :href="buildDownloadUrl(b.id)"
                 >Download
-                {{ b.target_format === "wearos_wff_aab" ? ".aab" : ".apk" }}</a
+                {{
+                  b.target_format === "wearos_wff_aab"
+                    ? ".aab"
+                    : b.target_format === "garmin_iq"
+                      ? ".iq"
+                      : b.target_format === "garmin_prg"
+                        ? ".prg"
+                        : ".apk"
+                }}</a
               >
               <details v-if="b.validation_token">
                 <summary>Validation Token</summary>

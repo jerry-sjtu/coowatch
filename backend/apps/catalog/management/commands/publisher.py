@@ -10,7 +10,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         for key in ("project", "user", "name", "proof"):
             parser.add_argument(key)
-        parser.add_argument("platform", choices=["apple", "huawei"])
+        parser.add_argument("platform", choices=["apple", "huawei", "wearos", "garmin"])
         parser.add_argument("--revoke", action="store_true")
 
     def handle(self, project, user, name, proof, platform, revoke, **kwargs):

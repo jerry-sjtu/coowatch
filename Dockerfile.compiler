@@ -10,6 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ANDROID_JAR_PATH=/opt/android-sdk/platforms/android-34/android.jar \
     ANDROID_BUNDLETOOL_JAR=/opt/toolchain/bundletool.jar \
     ANDROID_VALIDATOR_PUSH_JAR=/opt/toolchain/validator-push-cli.jar \
+    CIQ_SDK_DIR=/var/cache/coowatch-toolchain/ciq-sdk \
+    GARMIN_MONKEYBRAINS_JAR=/var/cache/coowatch-toolchain/ciq-sdk/bin/monkeybrains.jar \
     COMPILER_ENABLED=1 \
     PATH="/opt/java/openjdk/bin:/usr/local/bin:${PATH}"
 

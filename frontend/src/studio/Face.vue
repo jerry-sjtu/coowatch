@@ -22,14 +22,34 @@ const emit = defineEmits<{
   point: [number[], string];
 }>();
 const canvas = ref<HTMLCanvasElement>();
-const platform = computed<"apple" | "wearos" | "huawei">(() =>
+type GeometryProfile = {
+  target: string;
+  width: number;
+  height: number;
+  radius: number;
+};
+const GARMIN_PROFILE: GeometryProfile = {
+  target: "garmin-round-454",
+  width: 454,
+  height: 454,
+  radius: 0.5,
+};
+const platform = computed<"apple" | "wearos" | "garmin" | "huawei">(() =>
   props.design.target.startsWith("apple")
     ? "apple"
     : props.design.target.startsWith("wearos")
       ? "wearos"
-      : "huawei",
+      : props.design.target.startsWith("garmin")
+        ? "garmin"
+        : "huawei",
 );
-const profile = computed(() => geometry[platform.value]);
+const profile = computed<GeometryProfile>(() => {
+  const map = geometry as unknown as Partial<
+    Record<"apple" | "wearos" | "garmin" | "huawei", GeometryProfile>
+  >;
+  if (platform.value === "garmin") return map.garmin ?? GARMIN_PROFILE;
+  return map[platform.value]!;
+});
 const unavailable = ref(false);
 const cache = new Map<string, Promise<HTMLImageElement>>();
 const SAMPLE_METRICS: Record<

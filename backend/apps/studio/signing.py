@@ -15,10 +15,10 @@ from apps.releases.models import Release
 from config.api import Conflict, validate, write_once
 
 from .collaboration import owner
-from .design import GEOMETRY, canonical, forbidden_remix, sha, uid
+from .design import GEOMETRY, canonical, forbidden_remix, sha, uid, validate_design
 from .jobs import info
 from .models import Comment, Inspection, Signer, Snapshot, Task, Variant
-from .render import read_asset, render
+from .render import aod_on_pixel_ratio, read_asset, render
 from .versions import invalidate, lock_variant
 
 
@@ -90,6 +90,7 @@ def inspect(check):
     test = evidence(r)
     issues = blockers(check)
     warnings = set()
+    diagnostics = None
     try:
         read_asset(r.artifact)
         if test:
@@ -99,9 +100,74 @@ def inspect(check):
                 _, errors, alerts = render(check.revision, clock, date, True)
                 issues.extend(errors)
                 warnings.update(alerts)
+        if r.platform == "garmin":
+            from apps.compiler.garmin import (
+                GARMIN_CANVAS_REF,
+                GARMIN_DEVICES,
+                GARMIN_MAX_AOD_ON_PIXEL_RATIO,
+                estimate_garmin_memory,
+            )
+            from apps.compiler.models import Build
+
+            target_devices = (
+                Build.objects.filter(artifact=r.artifact)
+                .values_list("target_devices", flat=True)
+                .first()
+            )
+            if not target_devices:
+                target_devices = (
+                    Build.objects.filter(
+                        revision=check.revision, variant__platform="garmin"
+                    )
+                    .order_by("-id")
+                    .values_list("target_devices", flat=True)
+                    .first()
+                )
+            if not target_devices:
+                target_devices = list(GARMIN_DEVICES.keys())
+
+            aod_cfg = check.revision.cff.get("aod") or {"enabled": True}
+            if aod_cfg.get("enabled", True):
+                aod_img, _, _ = render(
+                    check.revision, clock="08:08", date="28", inspect=False, aod=True
+                )
+                aod_ratio = round(
+                    aod_on_pixel_ratio(aod_img, GARMIN_CANVAS_REF, GARMIN_CANVAS_REF),
+                    4,
+                )
+                if aod_ratio > GARMIN_MAX_AOD_ON_PIXEL_RATIO:
+                    issues.append(
+                        f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds 10% limit ({GARMIN_MAX_AOD_ON_PIXEL_RATIO:.2f})"
+                    )
+                elif aod_ratio > aod_cfg.get(
+                    "maxOnPixelRatio", GARMIN_MAX_AOD_ON_PIXEL_RATIO
+                ):
+                    warnings.add(
+                        f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds target maxOnPixelRatio"
+                    )
+            else:
+                aod_ratio = 0.0
+
+            assets = validate_design(check.revision.variant, check.revision.cff)
+            devices_diag = estimate_garmin_memory(
+                check.revision, assets, target_devices=target_devices
+            )
+            for dev_id, info_diag in devices_diag.items():
+                if info_diag["status"] == "error":
+                    issues.append(
+                        f"Garmin memory budget exceeded for {dev_id}: {info_diag['ratio']:.1%} of {info_diag['limit_bytes']} B"
+                    )
+                elif info_diag["status"] == "warning":
+                    warnings.add(
+                        f"Garmin memory usage high for {dev_id}: {info_diag['ratio']:.1%} of {info_diag['limit_bytes']} B"
+                    )
+            diagnostics = {
+                "aod_on_pixel_ratio": aod_ratio,
+                "devices": devices_diag,
+            }
     except (ValueError, FileNotFoundError, s.ValidationError):
         issues.append("Missing file, digest mismatch, or invalid layer")
-    return {
+    result = {
         "blocks": sorted(set(issues)),
         "warnings": sorted(warnings),
         "test": uid(test),
@@ -109,6 +175,9 @@ def inspect(check):
         "revision": check.revision.digest,
         "release": uid(r),
     }
+    if diagnostics is not None:
+        result["diagnostics"] = diagnostics
+    return result
 
 
 @api_view(["POST"])

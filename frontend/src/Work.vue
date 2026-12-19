@@ -19,9 +19,17 @@ type Work = {
   name: string;
   profiles: Profile[];
   selected?: string;
+  action?: string | null;
   url?: string;
   search?: string;
+  app_uuid?: string;
   reason_code: string;
+};
+const platformNames: Record<string, string> = {
+  apple: "Apple",
+  huawei: "Huawei",
+  garmin: "Garmin",
+  wearos: "Wear OS",
 };
 const path = "works/" + location.pathname.split("/").pop();
 const work = ref<Work>(),
@@ -129,7 +137,7 @@ onMounted(load);
           >
             <option value="">Select tested device</option>
             <option v-for="p in work.profiles" :key="p.id" :value="p.id">
-              {{ p.platform === "apple" ? "Apple" : "Huawei" }} · {{ p.device }} ·
+              {{ platformNames[p.platform] || p.platform }} · {{ p.device }} ·
               {{ p.os }} {{ p.phone }} · {{ p.region }}
             </option>
           </select>
@@ -138,7 +146,7 @@ onMounted(load);
           </p>
           <div v-if="current && !busy">
             <p>v{{ current.version }} · {{ current.authors.join(" / ") }}</p>
-            <template v-if="work.url"
+            <template v-if="current.platform === 'apple' || work.action === 'ADD_APPLE'"
               ><p>
                 Free configuration · {{ current.base }}<br />Dependencies &amp; cost:
                 {{ current.dependencies }}
@@ -158,7 +166,34 @@ onMounted(load);
                 >Install any required apps first and make sure your watch is paired. Follow the system prompt after downloading.</small
               >
             </template>
-            <template v-if="work.search"
+            <template
+              v-else-if="
+                current.platform === 'garmin' || work.action === 'OPEN_GARMIN'
+              "
+              ><h3>
+                Open "{{ work.search || work.name }}" in Garmin Connect IQ Store
+              </h3>
+              <a
+                v-if="work.url"
+                class="add"
+                target="_blank"
+                rel="noopener"
+                @click="observe('start')"
+                :href="work.url"
+                >Open in Connect IQ Store ↗</a
+              >
+              <button v-else-if="visit && !started" @click="observe('start')">
+                I'm installing from Connect IQ Store
+              </button>
+              <p>
+                Garmin Connect IQ Store{{
+                  work.app_uuid ? " · App ID " + work.app_uuid : ""
+                }}. {{
+                  current.price_minor ? "See official store for pricing" : "Free"
+                }}; check device compatibility.
+              </p></template
+            >
+            <template v-else-if="work.search"
               ><h3>Search "{{ work.search }}" in Huawei Watch Face Store</h3>
               <button v-if="visit && !started" @click="observe('start')">I'm searching in the store</button>
               <p>
@@ -176,7 +211,7 @@ onMounted(load);
           </div></template
         >
         <p v-else>
-          No available version at this time. Huawei buyers can check orders or support via the store; Apple users can check added faces in the iPhone Watch app.
+          No available version at this time. Huawei and Garmin buyers can check orders or support via the store; Apple users can check added faces in the iPhone Watch app.
         </p>
         <details>
           <summary>Device not listed, or installation issue?</summary>
