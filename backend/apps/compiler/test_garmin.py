@@ -384,12 +384,28 @@ class GarminCompilerAndPreflightTests(TestCase):
     def test_device_catalog_and_resolution_buckets(self):
         self.assertEqual(
             set(GARMIN_RESOLUTION_BUCKETS.keys()),
-            {"round-454x454", "round-416x416", "round-390x390"},
+            {
+                "round-454x454",
+                "round-416x416",
+                "round-390x390",
+                "round-280x280",
+                "round-260x260",
+                "round-240x240",
+                "round-208x208",
+            },
         )
-        self.assertEqual(len(GARMIN_DEVICES), 10)
+        self.assertEqual(len(GARMIN_DEVICES), 16)
         self.assertEqual(GARMIN_DEVICES["fenix847mm"]["memory_limit_bytes"], 262144)
+        self.assertEqual(GARMIN_DEVICES["fenix847mm"]["screen_type"], "amoled")
         self.assertEqual(GARMIN_DEVICES["venu2plus"]["memory_limit_bytes"], 98304)
         self.assertEqual(GARMIN_DEVICES["fr165"]["memory_limit_bytes"], 98304)
+        self.assertEqual(GARMIN_DEVICES["fenix7"]["screen_type"], "mip")
+        self.assertEqual(GARMIN_DEVICES["fenix7"]["bucket"], "round-260x260")
+        self.assertEqual(GARMIN_DEVICES["fr955"]["memory_limit_bytes"], 98304)
+        self.assertEqual(GARMIN_DEVICES["fr255"]["memory_limit_bytes"], 65536)
+        self.assertEqual(GARMIN_DEVICES["fr55"]["memory_limit_bytes"], 49152)
+        self.assertEqual(GARMIN_DEVICES["fr55"]["palette_colors"], 16)
+        self.assertTrue(GARMIN_DEVICES["fr255"]["dither"])
         self.assertEqual(GARMIN_MAX_AOD_ON_PIXEL_RATIO, 0.10)
 
     def test_emitter_generates_buckets_bmfont_monkey_c_aod_and_guards(self):
@@ -414,8 +430,8 @@ class GarminCompilerAndPreflightTests(TestCase):
             out = Path(tmp)
             diag = GarminCiqEmitter().emit(build, rev, assets, out)
 
-            # Calibration invariant: 1-bg face stays < 0.85 even on 96 KB devices
-            self.assertEqual(len(diag["devices"]), 10)
+            # Calibration invariant: 1-bg face stays < 0.85 across all 16 AMOLED + MIP devices
+            self.assertEqual(len(diag["devices"]), 16)
             for dev_id, dev_diag in diag["devices"].items():
                 self.assertLess(dev_diag["ratio"], 0.85, f"{dev_id}: {dev_diag}")
                 self.assertEqual(dev_diag["status"], "ok")
@@ -444,13 +460,27 @@ class GarminCompilerAndPreflightTests(TestCase):
 
             # monkey.jungle
             jungle = (out / "monkey.jungle").read_text(encoding="utf-8")
-            self.assertIn("base.sourcePath = source", jungle)
+            self.assertIn("base.sourcePath = source;source-full", jungle)
             self.assertIn("base.resourcePath = resources", jungle)
             for dev_id, spec in GARMIN_DEVICES.items():
-                self.assertIn(
-                    f"{dev_id}.resourcePath = $({dev_id}.resourcePath);resources-{spec['bucket']}",
-                    jungle,
-                )
+                if diag["devices"][dev_id]["low_memory_mode"]:
+                    self.assertIn(f"{dev_id}.sourcePath = source;source-lowmem", jungle)
+                else:
+                    self.assertIn(
+                        f"{dev_id}.resourcePath = $({dev_id}.resourcePath);resources-{spec['bucket']}",
+                        jungle,
+                    )
+            self.assertTrue(diag["devices"]["fr255"]["low_memory_mode"])
+            self.assertTrue(diag["devices"]["fr55"]["low_memory_mode"])
+            self.assertIn("bg_photo", diag["devices"]["fr55"]["disabled_layers"])
+            self.assertIn(
+                "fr255.resourcePath = $(fr255.resourcePath);resources-round-260x260-lowmem",
+                jungle,
+            )
+            self.assertIn(
+                "fr55.resourcePath = $(fr55.resourcePath);resources-round-208x208",
+                jungle,
+            )
 
             # Base resources
             self.assertTrue((out / "resources" / "strings" / "strings.xml").exists())
@@ -460,16 +490,21 @@ class GarminCompilerAndPreflightTests(TestCase):
             ) as icon_img:
                 self.assertEqual(icon_img.size, (40, 40))
 
-            # All 3 resolution buckets generated with EXIF-stripped drawables & subsetted BMFonts
+            # All standard buckets generated with EXIF-stripped drawables & subsetted BMFonts;
+            # low-memory buckets omit theme_backdrop.png
             for bucket, (bw, bh) in GARMIN_RESOLUTION_BUCKETS.items():
                 bdir = out / f"resources-{bucket}"
                 self.assertTrue((bdir / "drawables" / "drawables.xml").exists())
-                bg_png = bdir / "drawables" / "layer_0_bg_photo.png"
-                self.assertTrue(bg_png.exists())
-                self.assertNotIn(b"secret-garmin-exif", bg_png.read_bytes())
-                with Image.open(bdir / "drawables" / "theme_backdrop.png") as tb:
-                    self.assertEqual(tb.size, (bw, bh))
-                    self.assertEqual(tb.mode, "P")
+                if bucket != "round-208x208":
+                    bg_png = bdir / "drawables" / "layer_0_bg_photo.png"
+                    self.assertTrue(bg_png.exists())
+                    self.assertNotIn(b"secret-garmin-exif", bg_png.read_bytes())
+                    with Image.open(bdir / "drawables" / "theme_backdrop.png") as tb:
+                        self.assertEqual(tb.size, (bw, bh))
+                        self.assertEqual(tb.mode, "P")
+                else:
+                    self.assertFalse((bdir / "drawables" / "theme_backdrop.png").exists())
+                    self.assertFalse((bdir / "drawables" / "layer_0_bg_photo.png").exists())
 
                 fonts_dir = bdir / "fonts"
                 self.assertTrue((fonts_dir / "fonts.xml").exists())
@@ -523,6 +558,11 @@ class GarminCompilerAndPreflightTests(TestCase):
                 view_mc,
             )
             self.assertIn("_drawOutlineText", view_mc)
+            self.assertEqual(
+                set(GARMIN_DEVICES[d]["bucket"] for d in diag["target_devices"]),
+                set(GARMIN_RESOLUTION_BUCKETS.keys()),
+            )
+            self.assertIn("requiresBurnInProtection", view_mc)
             # In AOD branch, :ss is stripped and second hand is never drawn
             aod_section = view_mc.split("if (_isSleeping) {", 1)[1].split("} else {", 1)[0]
             self.assertNotIn("clockTime.sec", aod_section)

@@ -2,6 +2,14 @@
 import { computed, ref, onMounted, watch } from "vue";
 import geometry from "../../../backend/apps/studio/geometry.json";
 import { proxy, type Layer, type Design } from "./types";
+import {
+  evalExpression,
+  formatExprNumber,
+  quantizeCanvasForMip,
+  SAMPLE_EXPR_CONTEXT,
+  SAMPLE_METRICS,
+} from "./expr";
+
 const props = withDefaults(
   defineProps<{
     design: Design;
@@ -13,8 +21,12 @@ const props = withDefaults(
     aod?: boolean;
     editable?: boolean;
     pin?: number[];
+    mipColors?: 64 | 16;
+    mipDither?: boolean;
+    canvasSize?: number;
+    freezeAnimation?: boolean;
   }>(),
-  { clock: "08:08", day: "28", mask: true },
+  { clock: "08:08", day: "28", mask: true, mipDither: true, freezeAnimation: false },
 );
 const emit = defineEmits<{
   select: [string];
@@ -50,18 +62,22 @@ const profile = computed<GeometryProfile>(() => {
   if (platform.value === "garmin") return map.garmin ?? GARMIN_PROFILE;
   return map[platform.value]!;
 });
+const backingWidth = computed(() => props.canvasSize ?? profile.value.width * 2);
+const backingHeight = computed(() =>
+  props.canvasSize
+    ? Math.round((props.canvasSize * profile.value.height) / profile.value.width)
+    : profile.value.height * 2,
+);
 const unavailable = ref(false);
 const cache = new Map<string, Promise<HTMLImageElement>>();
-const SAMPLE_METRICS: Record<
-  string,
-  { raw: string; val: number; goal: number; tpl: string }
-> = {
-  battery_pct: { raw: "85", val: 85, goal: 100, tpl: "{value}%" },
-  steps: { raw: "6420", val: 6420, goal: 10000, tpl: "{value}" },
-  heart_rate: { raw: "72", val: 72, goal: 200, tpl: "{value} BPM" },
-  calories: { raw: "320", val: 320, goal: 600, tpl: "{value} kcal" },
-  weather_temp: { raw: "22", val: 22, goal: 40, tpl: "{value}°C" },
-  body_battery: { raw: "78", val: 78, goal: 100, tpl: "{value}" },
+const COMPLICATION_LABELS: Record<string, string> = {
+  BATTERY: "BAT 85%",
+  STEP_COUNT: "6420",
+  HEART_RATE: "72 BPM",
+  DATE: "28",
+  NEXT_EVENT: "EVENT",
+  WEATHER: "22°C",
+  EMPTY: "--",
 };
 function picture(src: string) {
   if (!cache.has(src))
@@ -86,6 +102,21 @@ function parseClock(clock: string) {
   const ss = /^\d+$/.test(parts[2] || "") ? Number(parts[2]) : 0;
   return { hh, mm, ss };
 }
+function parseDay(day: string) {
+  const tail = day.split("-").pop() || "28";
+  const digits = tail.replace(/\D+/g, "");
+  return digits ? Number(digits) : 28;
+}
+function exprContext() {
+  const { hh, mm, ss } = parseClock(props.clock);
+  return {
+    ...SAMPLE_EXPR_CONTEXT,
+    hour: hh,
+    minute: mm,
+    second: ss,
+    day: parseDay(props.day),
+  };
+}
 function formatTime(clock: string, fmt?: string) {
   const { hh, mm, ss } = parseClock(clock);
   const p = (n: number) => String(n).padStart(2, "0");
@@ -101,8 +132,16 @@ function formatDate(day: string, fmt?: string) {
 function metricText(l: Layer) {
   const entry =
     SAMPLE_METRICS[l.binding || "battery_pct"] ?? SAMPLE_METRICS.battery_pct;
+  let raw = entry.raw;
+  if (l.expression) {
+    try {
+      raw = formatExprNumber(evalExpression(l.expression, exprContext()));
+    } catch {
+      raw = entry.raw;
+    }
+  }
   const tpl = l.template || entry.tpl;
-  return tpl.includes("{value}") ? tpl.replace(/\{value\}/g, entry.raw) : tpl;
+  return tpl.includes("{value}") ? tpl.replace(/\{value\}/g, raw) : tpl;
 }
 function layerText(l: Layer) {
   if (l.type === "time") {
@@ -116,6 +155,8 @@ function layerText(l: Layer) {
 function size(l: Layer) {
   if (l.size !== undefined) return l.size;
   if (l.type === "image") return 1;
+  if (l.type === "animation") return 0.3;
+  if (l.type === "complication") return 0.18;
   if (l.type === "time") return 0.17;
   return 0.07;
 }
@@ -135,7 +176,7 @@ function rect(l: Layer) {
     return { x: x - reach, y: y - reach, w: reach * 2, h: reach * 2 };
   }
   const s = size(l) * w;
-  if (l.type === "image") {
+  if (l.type === "image" || l.type === "animation" || l.type === "complication") {
     const b = size(l) * h;
     return { x: x - s / 2, y: y - b / 2, w: s, h: b };
   }
@@ -169,7 +210,7 @@ function dimHex(hex: string, factor = 0.65) {
 }
 function aodPaint(l: Layer) {
   const base = l.color || "#FFFFFF";
-  if (!props.aod) return { color: base, outline: false };
+  if (!props.aod || props.mipColors) return { color: base, outline: false };
   const style = l.aodStyle || "keep";
   if (style === "keep") return { color: l.aodColor || base, outline: false };
   const chosen = l.aodColor || props.design.aod?.dimColor || "#8A8A8A";
@@ -178,9 +219,57 @@ function aodPaint(l: Layer) {
 }
 function isVisibleInMode(l: Layer) {
   if (!props.aod) return true;
-  if (props.design.aod?.enabled === false) return false;
   if (l.type === "hand" && l.unit === "second") return false;
+  if (props.mipColors) return true;
+  if (l.type === "animation") return false;
+  if (props.design.aod?.enabled === false) return false;
   return l.aodVisible === true && l.aodStyle !== "hide";
+}
+function animationFrameAsset(l: Layer): string | undefined {
+  const frames = l.frames || [];
+  if (!frames.length) return undefined;
+  if (props.freezeAnimation || (props.aod && props.mipColors)) return frames[0];
+  const { ss } = parseClock(props.clock);
+  const fps = l.fps ?? 4;
+  const idx = (ss * fps) % frames.length;
+  return frames[idx];
+}
+function drawComplication(
+  ctx: CanvasRenderingContext2D,
+  l: Layer,
+  color: string,
+  outline: boolean,
+) {
+  const b = rect(l);
+  const radius = Math.max(4, Math.min(b.w, b.h) * 0.28);
+  const isAmbient = Boolean(props.aod && !props.mipColors);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(b.x, b.y, b.w, b.h, radius);
+  if (outline || isAmbient) {
+    ctx.fillStyle = "#000000";
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, b.w * 0.03);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = l.backgroundColor || "#1F2937";
+    ctx.fill();
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  const label =
+    l.label ||
+    (l.defaultProvider ? COMPLICATION_LABELS[l.defaultProvider] : undefined) ||
+    (l.slotType || "SHORT_TEXT").slice(0, 6);
+  const px = Math.max(8, Math.round(b.h * 0.24));
+  ctx.font = `600 ${px}px system-ui, -apple-system, sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2, Math.max(12, b.w - 8));
+  ctx.restore();
 }
 function digits(
   ctx: CanvasRenderingContext2D,
@@ -351,17 +440,69 @@ function drawArc(
   const sweep = l.sweepAngle ?? 270;
   if (!outline && l.trackColor) {
     const track =
-      props.aod && l.aodStyle === "dim"
+      props.aod && !props.mipColors && l.aodStyle === "dim"
         ? dimHex(l.trackColor, 0.65)
         : l.trackColor;
     strokeArc(ctx, cx, cy, r, start, sweep, track, strokePx);
   }
   const entry =
     SAMPLE_METRICS[l.binding || "battery_pct"] ?? SAMPLE_METRICS.battery_pct;
+  let val = entry.val;
+  if (l.expression) {
+    try {
+      val = evalExpression(l.expression, exprContext());
+    } catch {
+      val = entry.val;
+    }
+  }
   const goal = l.goal && l.goal >= 1 ? l.goal : entry.goal;
-  const ratio = Math.max(0, Math.min(1, entry.val / goal));
+  const ratio = Math.max(0, Math.min(1, val / goal));
   const fgWidth = outline ? Math.max(1.5, strokePx / 3) : strokePx;
   strokeArc(ctx, cx, cy, r, start, sweep * ratio, color, fgWidth);
+}
+function drawBitmapLayer(
+  ctx: CanvasRenderingContext2D,
+  l: Layer,
+  img: HTMLImageElement,
+  isAodBlackout: boolean,
+) {
+  const b = rect(l),
+    [left, top, cw, ch] = l.crop || [0, 0, 1, 1];
+  const width = cw * img.width,
+    height = ch * img.height;
+  ctx.save();
+  if (isAodBlackout && l.aodStyle === "dim") ctx.globalAlpha = 0.6;
+  const fit = l.fit || (l.type === "animation" ? "contain" : "cover");
+  if (fit === "contain") {
+    const scale = Math.min(b.w / width, b.h / height);
+    const dw = width * scale,
+      dh = height * scale;
+    ctx.drawImage(
+      img,
+      left * img.width,
+      top * img.height,
+      width,
+      height,
+      b.x + (b.w - dw) / 2,
+      b.y + (b.h - dh) / 2,
+      dw,
+      dh,
+    );
+  } else {
+    const scale = Math.max(b.w / width, b.h / height);
+    ctx.drawImage(
+      img,
+      left * img.width + (width - b.w / scale) / 2,
+      top * img.height + (height - b.h / scale) / 2,
+      b.w / scale,
+      b.h / scale,
+      b.x,
+      b.y,
+      b.w,
+      b.h,
+    );
+  }
+  ctx.restore();
 }
 let generation = 0;
 async function paint() {
@@ -371,36 +512,47 @@ async function paint() {
   const { width: w, height: h, radius } = profile.value;
   const ctx = el.getContext("2d")!;
   const layers = props.design.layers;
-  const visibleImages = layers.filter(
-    (l) => l.type === "image" && l.asset && isVisibleInMode(l),
-  );
-  const urls = [
-    ...(props.aod
-      ? []
-      : [
-          "/api/v1/themes/" +
-            platform.value +
-            "/" +
-            (props.design.theme || "tide"),
-        ]),
-    ...visibleImages.map((l) => proxy(l.asset!)),
-  ];
+  const isAodBlackout = Boolean(props.aod && !props.mipColors);
+
+  const layerAssetIds = new Map<string, string>();
+  const urls: string[] = [];
+  if (!isAodBlackout) {
+    urls.push(
+      "/api/v1/themes/" + platform.value + "/" + (props.design.theme || "tide"),
+    );
+  }
+  for (const l of layers) {
+    if (!isVisibleInMode(l)) continue;
+    if (l.type === "image" && l.asset) {
+      layerAssetIds.set(l.id, l.asset);
+      urls.push(proxy(l.asset));
+    } else if (l.type === "animation") {
+      const frameId = animationFrameAsset(l);
+      if (frameId) {
+        layerAssetIds.set(l.id, frameId);
+        urls.push(proxy(frameId));
+      }
+    }
+  }
   const loaded = await Promise.all(
     urls.map((url) => picture(url).catch(() => null)),
   );
   if (current !== generation) return;
   unavailable.value = loaded.some((i) => !i);
+
+  const scaleX = el.width / w;
+  const scaleY = el.height / h;
   ctx.resetTransform();
   ctx.clearRect(0, 0, el.width, el.height);
   ctx.save();
-  ctx.scale(2, 2);
+  ctx.scale(scaleX, scaleY);
   if (props.mask) {
     ctx.beginPath();
     ctx.roundRect(0, 0, w, h, w * radius);
     ctx.clip();
   }
   let imgIndex = 0;
-  if (props.aod) {
+  if (isAodBlackout) {
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, w, h);
   } else {
@@ -412,48 +564,49 @@ async function paint() {
     if (l.type === "image") {
       const img = l.asset ? loaded[imgIndex++] : null;
       if (!img) continue;
-      const b = rect(l),
-        [left, top, cw, ch] = l.crop || [0, 0, 1, 1];
-      const width = cw * img.width,
-        height = ch * img.height;
-      ctx.save();
-      if (props.aod && l.aodStyle === "dim") ctx.globalAlpha = 0.6;
-      if (l.fit === "contain") {
-        const scale = Math.min(b.w / width, b.h / height);
-        const dw = width * scale,
-          dh = height * scale;
-        ctx.drawImage(
-          img,
-          left * img.width,
-          top * img.height,
-          width,
-          height,
-          b.x + (b.w - dw) / 2,
-          b.y + (b.h - dh) / 2,
-          dw,
-          dh,
-        );
+      drawBitmapLayer(ctx, l, img, isAodBlackout);
+      continue;
+    }
+    if (l.type === "animation") {
+      const hasFrame = layerAssetIds.has(l.id);
+      const img = hasFrame ? loaded[imgIndex++] : null;
+      if (img) {
+        drawBitmapLayer(ctx, l, img, isAodBlackout);
       } else {
-        const scale = Math.max(b.w / width, b.h / height);
-        ctx.drawImage(
-          img,
-          left * img.width + (width - b.w / scale) / 2,
-          top * img.height + (height - b.h / scale) / 2,
-          b.w / scale,
-          b.h / scale,
-          b.x,
-          b.y,
-          b.w,
-          b.h,
-        );
+        const b = rect(l);
+        ctx.save();
+        ctx.strokeStyle = "#78deff";
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        ctx.restore();
       }
-      ctx.restore();
       continue;
     }
     const { color, outline } = aodPaint(l);
     if (l.type === "hand") drawHand(ctx, l, color, outline);
     else if (l.type === "arc") drawArc(ctx, l, color, outline);
+    else if (l.type === "complication") drawComplication(ctx, l, color, outline);
     else digits(ctx, l, color, outline);
+  }
+  ctx.restore();
+
+  if (props.mipColors) {
+    ctx.resetTransform();
+    quantizeCanvasForMip(
+      ctx,
+      props.mipColors,
+      props.mipDither ?? true,
+      el.width,
+      el.height,
+    );
+  }
+
+  ctx.save();
+  ctx.scale(scaleX, scaleY);
+  if (props.mask) {
+    ctx.beginPath();
+    ctx.roundRect(0, 0, w, h, w * radius);
+    ctx.clip();
   }
   const active = layers.find((l) => l.id === props.selected);
   if (active && isVisibleInMode(active)) {
@@ -540,8 +693,8 @@ function move(e: PointerEvent) {
   <div class="face">
     <canvas
       ref="canvas"
-      :width="profile.width * 2"
-      :height="profile.height * 2"
+      :width="backingWidth"
+      :height="backingHeight"
       :class="{ editable, dim }"
       @pointerdown="down"
       @pointermove="move"

@@ -1,6 +1,29 @@
-import { api } from "../api";
-export type LayerType = "image" | "time" | "date" | "hand" | "metric" | "arc";
+import { api, type Platform } from "../api";
+export type LayerType =
+  | "image"
+  | "time"
+  | "date"
+  | "hand"
+  | "metric"
+  | "arc"
+  | "complication"
+  | "animation";
 export type AodStyle = "keep" | "dim" | "outline" | "hide";
+export type ComplicationSlotType =
+  | "SHORT_TEXT"
+  | "LONG_TEXT"
+  | "RANGED_VALUE"
+  | "SMALL_IMAGE"
+  | "MONOCHROMATIC_IMAGE";
+export type ComplicationSupportedType = ComplicationSlotType | "EMPTY";
+export type ComplicationProvider =
+  | "BATTERY"
+  | "STEP_COUNT"
+  | "HEART_RATE"
+  | "DATE"
+  | "NEXT_EVENT"
+  | "WEATHER"
+  | "EMPTY";
 export type MetricBinding =
   | "battery_pct"
   | "steps"
@@ -44,6 +67,16 @@ export interface Layer {
   sweepAngle?: number;
   trackColor?: string;
   goal?: number;
+  expression?: string;
+  slotId?: number;
+  slotType?: ComplicationSlotType;
+  supportedTypes?: ComplicationSupportedType[];
+  defaultProvider?: ComplicationProvider;
+  backgroundColor?: string;
+  label?: string;
+  frames?: string[];
+  fps?: number;
+  loop?: boolean;
 }
 export interface Design {
   schemaVersion: number;
@@ -55,6 +88,11 @@ export interface Design {
 }
 export interface GarminDeviceDiagnostic {
   bucket: string;
+  screen_type?: string;
+  palette_colors?: number;
+  dither?: boolean;
+  low_memory_mode?: boolean;
+  disabled_layers?: string[];
   estimated_bytes: number;
   limit_bytes: number;
   ratio: number;
@@ -228,7 +266,59 @@ export const layerName = (l: Layer) =>
     hand: "Hand",
     metric: "Metric",
     arc: "Arc",
+    complication: "Complication",
+    animation: "Animation",
   })[l.type];
+
+export interface MasterSyncVersionSummary {
+  id: string | null;
+  seq: number | null;
+  platform?: Platform;
+  cff: Design;
+}
+
+export interface MasterSyncPreview {
+  source: MasterSyncVersionSummary & {
+    id: string;
+    seq: number;
+    platform: Platform;
+  };
+  base: MasterSyncVersionSummary;
+  head: MasterSyncVersionSummary;
+  proposed: { cff: Design };
+  merged: { cff: Design };
+  conflicts: string[];
+  changed_layers: string[];
+  preserved_overrides: string[];
+  warnings: string[];
+}
+
+export interface MasterSyncApplyResult {
+  id: string;
+  variant: string;
+  draft: Draft | null;
+  revision: Version;
+  warnings: string[];
+  changed_layers: string[];
+  preserved_overrides: string[];
+}
+
+export interface GarminDeviceInfo {
+  name: string;
+  bucket: string;
+  width: number;
+  height: number;
+  memory_limit_bytes: number;
+  screen_type?: "amoled" | "mip" | string;
+  palette_colors?: number;
+  dither?: boolean;
+}
+
+export interface CompilerDevicesResponse {
+  garmin_devices: Record<string, GarminDeviceInfo>;
+  garmin_buckets: Record<string, [number, number]>;
+  toolchains?: Record<string, unknown>;
+}
 export async function waitJob(job: Job) {
   for (let i = 0; i < 40 && ["queued", "running"].includes(job.state); i++) {
     await new Promise((r) => setTimeout(r, Math.min(2000 + 1000 * i, 10000)));

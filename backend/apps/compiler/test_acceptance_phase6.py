@@ -24,7 +24,7 @@ from apps.assets.services import process_one
 from apps.projects.models import Member, Project
 from apps.releases.models import Release
 
-from .garmin import GARMIN_DEVICES
+from .garmin import GARMIN_DEVICES, GARMIN_RESOLUTION_BUCKETS
 
 
 def _png_bytes(color=(30, 144, 255, 255), size=(240, 240)):
@@ -420,8 +420,13 @@ class Phase6AcceptanceTests(TestCase):
         )
         self.assertEqual(
             set(iq_detail["diagnostics"]["buckets"]),
-            {"round-454x454", "round-416x416", "round-390x390"},
+            set(GARMIN_RESOLUTION_BUCKETS.keys()),
         )
+        for mip_dev in ("fenix7x", "fenix7", "fr955", "fr255", "fenix7s", "fr55"):
+            self.assertIn(mip_dev, iq_detail["diagnostics"]["devices"])
+            self.assertEqual(
+                iq_detail["diagnostics"]["devices"][mip_dev]["screen_type"], "mip"
+            )
 
         rel_obj = Release.objects.get(public_id=iq_detail["release"])
         self.assertEqual(rel_obj.platform, "garmin")

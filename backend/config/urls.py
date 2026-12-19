@@ -92,6 +92,7 @@ api = [
     path("releases", releases.register),
     path("releases/<uuid:id>/tests/page", releases.older, {"kind": "tests"}),
     path("releases/<uuid:id>/trials/page", releases.older, {"kind": "trials"}),
+    path("releases/<uuid:id>/tests/batch", releases.record_batch),
     path("releases/<uuid:id>/tests", releases.record),
     path("releases/<uuid:id>/trials", releases.record, {"trial": True}),
 ]

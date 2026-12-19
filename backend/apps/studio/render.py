@@ -12,7 +12,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFont, ImageOps, I
 from apps.assets import storage
 from apps.assets.services import MAX_SIZE
 
-from .design import GEOMETRY, sha, validate_design
+from .design import GEOMETRY, eval_expression, sha, validate_design
 
 PALETTES = {
     "tide": ("#031637", "#074e96", "#8adbf9"),
@@ -102,11 +102,44 @@ def read_asset(asset):
     return data
 
 
-def _format_time(clock, fmt):
+def _parse_clock(clock):
     parts = clock.split(":")
     hh = int(parts[0]) if parts and parts[0].isdigit() else 8
     mm = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 8
     ss = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+    return hh, mm, ss
+
+
+def _parse_day(date):
+    tail = date.split("-")[-1] if date else "28"
+    digits = "".join(ch for ch in tail if ch.isdigit())
+    return int(digits) if digits else 28
+
+
+def _expression_context(clock, date):
+    hh, mm, ss = _parse_clock(clock)
+    return {
+        "battery_pct": SAMPLE_METRICS["battery_pct"][1],
+        "steps": SAMPLE_METRICS["steps"][1],
+        "heart_rate": SAMPLE_METRICS["heart_rate"][1],
+        "calories": SAMPLE_METRICS["calories"][1],
+        "weather_temp": SAMPLE_METRICS["weather_temp"][1],
+        "body_battery": SAMPLE_METRICS["body_battery"][1],
+        "hour": float(hh),
+        "minute": float(mm),
+        "second": float(ss),
+        "day": float(_parse_day(date)),
+    }
+
+
+def _format_eval_number(val):
+    if abs(val - round(val)) < 1e-9:
+        return str(int(round(val)))
+    return f"{round(val, 2):g}"
+
+
+def _format_time(clock, fmt):
+    hh, mm, ss = _parse_clock(clock)
     if fmt == "HH:mm:ss":
         return f"{hh:02d}:{mm:02d}:{ss:02d}"
     if fmt == "hh:mm":
@@ -122,8 +155,12 @@ def _format_date(date, fmt):
     return date
 
 
-def _metric_text(layer):
+def _metric_text(layer, clock="08:08", date="28"):
     raw, _, _, default_tpl = SAMPLE_METRICS[layer["binding"]]
+    if "expression" in layer:
+        raw = _format_eval_number(
+            eval_expression(layer["expression"], _expression_context(clock, date))
+        )
     tpl = layer.get("template") or default_tpl
     return tpl.replace("{value}", raw) if "{value}" in tpl else tpl
 
@@ -137,7 +174,7 @@ def _layer_text(layer, clock, date, aod=False):
     if layer["type"] == "date":
         return _format_date(date, layer.get("format", "dd"))
     if layer["type"] == "metric":
-        return _metric_text(layer)
+        return _metric_text(layer, clock, date)
     return ""
 
 
@@ -146,6 +183,12 @@ def box(layer, w, h, clock="08:08", date="28"):
     ltype = layer["type"]
     if ltype == "image":
         size = layer.get("size", 1)
+        a, b = size * w, size * h
+    elif ltype == "animation":
+        size = layer.get("size", 0.3)
+        a, b = size * w, size * h
+    elif ltype == "complication":
+        size = layer.get("size", 0.18)
         a, b = size * w, size * h
     elif ltype == "hand":
         reach = layer["length"] * w
@@ -164,7 +207,7 @@ def box(layer, w, h, clock="08:08", date="28"):
         a, b = size * w * w_mult, size * w * 1.12
     else:
         size = layer.get("size", 0.07)
-        text = _metric_text(layer)
+        text = _metric_text(layer, clock, date)
         w_mult = max(1.37, len(text) * 0.62)
         a, b = size * w * w_mult, size * w * 1.12
     return x * w - a / 2, y * h - b / 2, x * w + a / 2, y * h + b / 2
@@ -295,7 +338,7 @@ def _pil_arc(pen, bbox, start_deg, sweep_deg, fill, width):
     pen.arc(bbox, pil_start, pil_end, fill=fill, width=width)
 
 
-def draw_arc(canvas, layer, color, outline=False, aod=False):
+def draw_arc(canvas, layer, color, outline=False, aod=False, clock="08:08", date="28"):
     w, h = canvas.size
     cx, cy = layer["anchor"][0] * w, layer["anchor"][1] * h
     radius_px = layer["radius"] * w
@@ -312,14 +355,59 @@ def draw_arc(canvas, layer, color, outline=False, aod=False):
         )
         _pil_arc(pen, bbox, start, sweep, track_color, stroke_px)
     _, val, default_goal, _ = SAMPLE_METRICS[layer["binding"]]
+    if "expression" in layer:
+        val = eval_expression(layer["expression"], _expression_context(clock, date))
     goal = layer.get("goal") or default_goal
     ratio = max(0.0, min(1.0, val / goal))
     fg_width = max(1, stroke_px // 3) if outline else stroke_px
     _pil_arc(pen, bbox, start, sweep * ratio, color, fg_width)
 
 
+_COMPLICATION_LABELS = {
+    "BATTERY": "BAT 85%",
+    "STEP_COUNT": "6420",
+    "HEART_RATE": "72 BPM",
+    "DATE": "28",
+    "NEXT_EVENT": "EVENT",
+    "WEATHER": "22°C",
+    "EMPTY": "--",
+}
+
+
+def draw_complication(canvas, layer, color, outline=False, aod=False):
+    w, h = canvas.size
+    left, top, right, bottom = box(layer, w, h)
+    pen = ImageDraw.Draw(canvas)
+    radius = max(4, round(min(right - left, bottom - top) * 0.28))
+    if outline or aod:
+        pen.rounded_rectangle(
+            (left, top, right, bottom),
+            radius=radius,
+            fill="#000000",
+            outline=color,
+            width=max(1, round((right - left) * 0.03)),
+        )
+    else:
+        bg_fill = layer.get("backgroundColor") or "#1F2937"
+        pen.rounded_rectangle(
+            (left, top, right, bottom),
+            radius=radius,
+            fill=bg_fill,
+            outline=color,
+            width=1,
+        )
+    label = (
+        layer.get("label")
+        or _COMPLICATION_LABELS.get(layer.get("defaultProvider"))
+        or layer["slotType"][:6]
+    )
+    font = ImageFont.load_default(size=max(8, round((bottom - top) * 0.28)))
+    cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
+    pen.text((cx, cy), label, fill=color, font=font, anchor="mm")
+
+
 def image_layer(canvas, layer, asset, aod=False):
-    x, y, width, height = layer["crop"]
+    x, y, width, height = layer.get("crop", [0, 0, 1, 1])
     with Image.open(io.BytesIO(read_asset(asset))) as raw:
         raw = ImageOps.exif_transpose(raw)
         a, b = raw.size
@@ -418,6 +506,33 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
     for layer in cff["layers"]:
         key = layer["id"]
         ltype = layer["type"]
+        if ltype == "animation":
+            if aod:
+                if (
+                    inspect
+                    and aod_enabled
+                    and layer.get("aodVisible") is True
+                    and layer.get("aodStyle") != "hide"
+                ):
+                    warnings.append(f"{key} Animation disabled in AOD")
+                continue
+            _, _, ss = _parse_clock(clock)
+            fps = layer.get("fps", 4)
+            frame_idx = (ss * fps) % len(layer["frames"])
+            frame_asset = assets[f"{key}#{frame_idx}"]
+            image_layer(
+                canvas,
+                {**layer, "crop": [0, 0, 1, 1], "fit": layer.get("fit", "contain")},
+                frame_asset,
+                aod=False,
+            )
+            if inspect:
+                left, top, right, bottom = box(layer, w, h, clock, date)
+                if not _in_safe_area_box(left, top, right, bottom, w, h, g):
+                    blocks.append(f"{key} Out of safe area")
+                if texts:
+                    blocks.append(f"{key} Place background below text")
+            continue
         if aod and (
             not aod_enabled
             or layer.get("aodVisible") is not True
@@ -457,7 +572,15 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
             if ltype == "hand":
                 draw_hand(canvas, layer, clock, paint_color, outline=is_outline)
             else:
-                draw_arc(canvas, layer, paint_color, outline=is_outline, aod=aod)
+                draw_arc(
+                    canvas,
+                    layer,
+                    paint_color,
+                    outline=is_outline,
+                    aod=aod,
+                    clock=clock,
+                    date=date,
+                )
             continue
         left, top, right, bottom = box(layer, w, h, clock, date)
         if inspect:
@@ -473,19 +596,27 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
             ):
                 blocks.append(f"{key} Duplicate field")
             texts.append((key, (left, top, right, bottom)))
-            bg = ImageStat.Stat(
-                canvas.crop((left, top, right, bottom)).convert("L")
-            ).mean[0]
-            fg = Image.new("RGB", (1, 1), paint_color).convert("L").getpixel((0, 0))
-            if abs(bg - fg) < 80:
-                warnings.append(f"{key} Low contrast")
-        draw_digits(
-            canvas,
-            layer,
-            _layer_text(layer, clock, date, aod=aod),
-            color=paint_color,
-            outline=is_outline,
-        )
+            crop_box = (
+                max(0, round(left)),
+                max(0, round(top)),
+                min(w, round(right)),
+                min(h, round(bottom)),
+            )
+            if crop_box[2] > crop_box[0] and crop_box[3] > crop_box[1]:
+                bg = ImageStat.Stat(canvas.crop(crop_box).convert("L")).mean[0]
+                fg = Image.new("RGB", (1, 1), paint_color).convert("L").getpixel((0, 0))
+                if abs(bg - fg) < 80:
+                    warnings.append(f"{key} Low contrast")
+        if ltype == "complication":
+            draw_complication(canvas, layer, paint_color, outline=is_outline, aod=aod)
+        else:
+            draw_digits(
+                canvas,
+                layer,
+                _layer_text(layer, clock, date, aod=aod),
+                color=paint_color,
+                outline=is_outline,
+            )
     if not any(n["type"] in ("time", "hand") for n in cff["layers"]):
         blocks.append("Missing time layer")
     mask = Image.new("L", (w, h))

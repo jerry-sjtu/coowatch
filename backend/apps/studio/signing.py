@@ -126,6 +126,10 @@ def inspect(check):
             if not target_devices:
                 target_devices = list(GARMIN_DEVICES.keys())
 
+            has_amoled = any(
+                GARMIN_DEVICES.get(d, {}).get("screen_type") == "amoled"
+                for d in target_devices
+            )
             aod_cfg = check.revision.cff.get("aod") or {"enabled": True}
             if aod_cfg.get("enabled", True):
                 aod_img, _, _ = render(
@@ -135,16 +139,17 @@ def inspect(check):
                     aod_on_pixel_ratio(aod_img, GARMIN_CANVAS_REF, GARMIN_CANVAS_REF),
                     4,
                 )
-                if aod_ratio > GARMIN_MAX_AOD_ON_PIXEL_RATIO:
-                    issues.append(
-                        f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds 10% limit ({GARMIN_MAX_AOD_ON_PIXEL_RATIO:.2f})"
-                    )
-                elif aod_ratio > aod_cfg.get(
-                    "maxOnPixelRatio", GARMIN_MAX_AOD_ON_PIXEL_RATIO
-                ):
-                    warnings.add(
-                        f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds target maxOnPixelRatio"
-                    )
+                if has_amoled:
+                    if aod_ratio > GARMIN_MAX_AOD_ON_PIXEL_RATIO:
+                        issues.append(
+                            f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds 10% limit ({GARMIN_MAX_AOD_ON_PIXEL_RATIO:.2f})"
+                        )
+                    elif aod_ratio > aod_cfg.get(
+                        "maxOnPixelRatio", GARMIN_MAX_AOD_ON_PIXEL_RATIO
+                    ):
+                        warnings.add(
+                            f"Garmin AOD lit-pixel ratio {aod_ratio:.4f} exceeds target maxOnPixelRatio"
+                        )
             else:
                 aod_ratio = 0.0
 
@@ -153,6 +158,10 @@ def inspect(check):
                 check.revision, assets, target_devices=target_devices
             )
             for dev_id, info_diag in devices_diag.items():
+                if info_diag.get("low_memory_mode"):
+                    warnings.add(
+                        f"Garmin low-memory simplified mode enabled for {dev_id}: {info_diag['palette_colors']} colors"
+                    )
                 if info_diag["status"] == "error":
                     issues.append(
                         f"Garmin memory budget exceeded for {dev_id}: {info_diag['ratio']:.1%} of {info_diag['limit_bytes']} B"

@@ -189,7 +189,7 @@ def license_asset(request, id, asset_id):
                 transformed(layer)
                 for ref in refs
                 for layer in ref.revision.cff["layers"]
-                if layer["id"] == ref.layer
+                if layer["id"] == ref.layer.split("#", 1)[0]
             ):
                 raise Conflict("An existing version already remixed this asset; re-upload and register license before use")
         return License.objects.create(asset=asset, author=request.user, **data)

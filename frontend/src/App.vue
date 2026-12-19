@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import {
   api,
+  exportRevisionUrl,
   type Session,
   type Project,
   type Workspace,
@@ -92,6 +93,14 @@ const releases = computed(
 const enabled = computed(() =>
   workspace.value?.enabled.includes(platform.value),
 );
+const closedOsHead = computed(() => {
+  if (
+    project.value?.role !== "owner" ||
+    (platform.value !== "huawei" && platform.value !== "apple")
+  )
+    return undefined;
+  return workspace.value?.heads[platform.value];
+});
 const form = ref<{ mode: "test" | "trial" | "register"; release?: Release }>();
 const format = (value: string) =>
   new Date(value).toLocaleString("en-US", {
@@ -477,6 +486,12 @@ onUnmounted(() => {
                 <button v-if="enabled" @click="editing = true">
                   Back to Editor
                 </button>
+                <a
+                  v-if="closedOsHead"
+                  class="export-link"
+                  :href="exportRevisionUrl(closedOsHead.id)"
+                  >Export Production Project (.zip) ↓</a
+                >
                 <button
                   class="primary"
                   :disabled="!enabled"
@@ -552,8 +567,14 @@ onUnmounted(() => {
                   <summary>
                     {{ t.device }} · {{ status[t.result] }} ·
                     {{ format(t.tested_at) }}
+                    <span v-if="t.batch_id" class="badge badge-batch">
+                      Batch · {{ t.batch_id.slice(0, 8) }}
+                    </span>
                   </summary>
-                  <p>{{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}</p>
+                  <p>
+                    {{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}
+                    <span v-if="t.batch_id">· Batch {{ t.batch_id }}</span>
+                  </p>
                   <p>{{ t.notes }}</p>
                   <a :href="file(t.photo)" target="_blank">View Photo ↗</a>
                 </details>

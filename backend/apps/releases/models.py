@@ -46,6 +46,7 @@ class DeviceTest(Record):
     result = models.CharField(max_length=12)
     notes = models.TextField()
     tested_at = models.DateTimeField()
+    batch_id = models.UUIDField(null=True, blank=True, db_index=True)
 
 
 class Trial(Record):

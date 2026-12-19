@@ -17,6 +17,8 @@ urlpatterns = [
     ),
     path("revisions/<uuid:id>/comments/page", views.thread),
     path("projects/<uuid:id>/studio/garmin/derive", views.derive_garmin),
+    path("projects/<uuid:id>/studio/<str:platform>/sync/preview", views.sync_preview),
+    path("projects/<uuid:id>/studio/<str:platform>/sync", views.sync_apply),
     path("projects/<uuid:id>/studio/<str:platform>", views.studio),
     path("projects/<uuid:id>/invites", team.issue),
     path("projects/<uuid:id>/assets/<uuid:asset_id>/license", team.license_asset),
