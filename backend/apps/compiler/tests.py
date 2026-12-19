@@ -1166,8 +1166,14 @@ class CompilerPipelineAndApiTests(CompilerTestBase):
         from apps.compiler.wearos import sanitize_package_name
 
         for kw in ("default", "class", "public", "new"):
-            pkg = sanitize_package_name(SimpleNamespace(slug=kw))
-            self.assertEqual(pkg, f"com.coowatch.watchface.wf_{kw}")
+            pkg = sanitize_package_name(SimpleNamespace(slug=kw, public_id=uuid.uuid4()))
+            self.assertRegex(pkg, rf"^com\.coowatch\.watchface\.wf_{kw}_[0-9a-f]{{8}}$")
+
+        # Distinct slugs that normalize to the same token must produce distinct stable package names
+        p1 = SimpleNamespace(slug="ocean-face", public_id=uuid.uuid4())
+        p2 = SimpleNamespace(slug="ocean_face", public_id=uuid.uuid4())
+        self.assertEqual(sanitize_package_name(p1), sanitize_package_name(p1))
+        self.assertNotEqual(sanitize_package_name(p1), sanitize_package_name(p2))
 
         cff = {
             "schemaVersion": 2,
@@ -1217,4 +1223,138 @@ class CompilerPipelineAndApiTests(CompilerTestBase):
             params = tpl_el.findall("Parameter")
             self.assertEqual(len(params), 2)
             self.assertTrue(all(p.attrib["expression"] == "[HEART_RATE]" for p in params))
+
+    def test_emitter_emits_actual_outline_geometry_for_ambient_outline_layers(self):
+        cff = {
+            "schemaVersion": 2,
+            "profileVersion": 1,
+            "target": "wearos-round-450",
+            "theme": "tide",
+            "aod": {"enabled": True, "dimColor": "#778899"},
+            "layers": [
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.3],
+                    "format": "HH:mm",
+                    "color": "#FFFFFF",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+                {
+                    "id": "day",
+                    "type": "date",
+                    "anchor": [0.5, 0.5],
+                    "format": "dd",
+                    "color": "#FFFFFF",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+                {
+                    "id": "hr",
+                    "type": "metric",
+                    "anchor": [0.5, 0.65],
+                    "binding": "heart_rate",
+                    "color": "#FFFFFF",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+                {
+                    "id": "min_hand",
+                    "type": "hand",
+                    "unit": "minute",
+                    "anchor": [0.5, 0.5],
+                    "length": 0.32,
+                    "width": 0.04,
+                    "color": "#FFFFFF",
+                    "pivotRadius": 0.02,
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+                {
+                    "id": "bat_arc",
+                    "type": "arc",
+                    "anchor": [0.5, 0.5],
+                    "binding": "battery_pct",
+                    "radius": 0.44,
+                    "stroke": 0.03,
+                    "startAngle": -135,
+                    "sweepAngle": 270,
+                    "color": "#4ADE80",
+                    "trackColor": "#1F2937",
+                    "aodVisible": True,
+                    "aodStyle": "outline",
+                },
+            ],
+        }
+        rev = self.create_wearos_revision(cff)
+        build = Build(
+            project=self.project,
+            author=self.owner,
+            variant=rev.variant,
+            revision=rev,
+            target_format="wearos_wff_apk",
+            signing_mode="debug",
+            version_name="1.0.0",
+            version_code=1,
+            package_name=f"com.coowatch.watchface.outline_{uuid.uuid4().hex[:8]}",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            WearOsWffEmitter().emit(build, rev, {}, out)
+
+            drawable = out / "res" / "drawable-nodpi"
+            solid_path = drawable / "layer_3_min_hand.png"
+            outline_path = drawable / "layer_3_min_hand_aod.png"
+            self.assertTrue(solid_path.exists())
+            self.assertTrue(outline_path.exists())
+
+            # Outlined hand bitmap must have strictly fewer opaque pixels than the filled hand
+            with Image.open(solid_path) as s_img, Image.open(outline_path) as o_img:
+                s_alpha = sum(1 for a in s_img.split()[3].getdata() if a > 0)
+                o_alpha = sum(1 for a in o_img.split()[3].getdata() if a > 0)
+                self.assertGreater(o_alpha, 0)
+                self.assertLess(o_alpha, s_alpha)
+
+            wf = ET.parse(out / "res" / "raw" / "watchface.xml").getroot()
+            scene = wf.find("Scene")
+
+            # Time: active hidden in ambient, ambient uses hollow #000000 + <Outline>
+            tts = scene.find("DigitalClock").findall("TimeText")
+            self.assertEqual(len(tts), 2)
+            self.assertEqual(tts[0].find("Variant").attrib["value"], "0")
+            self.assertEqual(tts[1].attrib["alpha"], "0")
+            self.assertEqual(tts[1].find("Font").attrib["color"], "#000000")
+            self.assertEqual(tts[1].find("Font/Outline").attrib["color"], "#778899")
+
+            # Date & metric: active hidden in ambient, ambient uses <Outline>
+            part_texts = scene.findall("PartText")
+            self.assertEqual(len(part_texts), 4)
+            for idx in (0, 2):
+                self.assertEqual(part_texts[idx].find("Variant").attrib["value"], "0")
+            for idx in (1, 3):
+                self.assertEqual(part_texts[idx].attrib["alpha"], "0")
+                font = part_texts[idx].find("Text/Font")
+                self.assertEqual(font.attrib["color"], "#000000")
+                self.assertEqual(font.find("Outline").attrib["color"], "#778899")
+
+            # Hand: active hidden in ambient, ambient references _aod hollow bitmap
+            hands = scene.find("AnalogClock").findall("MinuteHand")
+            self.assertEqual(len(hands), 2)
+            self.assertEqual(hands[0].attrib["resource"], "layer_3_min_hand")
+            self.assertEqual(hands[0].find("Variant").attrib["value"], "0")
+            self.assertEqual(hands[1].attrib["resource"], "layer_3_min_hand_aod")
+            self.assertEqual(hands[1].attrib["alpha"], "0")
+
+            # Arc: active has track+fg hidden in ambient, ambient is foreground-only with thinner stroke
+            draws = scene.findall("PartDraw")
+            self.assertEqual(len(draws), 2)
+            self.assertEqual(len(draws[0].findall("Arc")), 2)
+            self.assertEqual(draws[0].find("Variant").attrib["value"], "0")
+            self.assertEqual(draws[1].attrib["alpha"], "0")
+            aod_arcs = draws[1].findall("Arc")
+            self.assertEqual(len(aod_arcs), 1)
+            active_thickness = int(draws[0].findall("Arc")[1].find("Stroke").attrib["thickness"])
+            aod_thickness = int(aod_arcs[0].find("Stroke").attrib["thickness"])
+            self.assertLess(aod_thickness, active_thickness)
 

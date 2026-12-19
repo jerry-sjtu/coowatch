@@ -1,3 +1,4 @@
+import hashlib
 import io
 import math
 import re
@@ -118,11 +119,13 @@ def sanitize_package_name(project):
         "."
     )
     raw = re.sub(r"[^a-z0-9_]+", "_", (project.slug or "watchface").lower()).strip("_")
-    max_raw = max(4, 128 - len(prefix) - 1)
+    ident_source = str(getattr(project, "public_id", "") or project.slug or "watchface")
+    suffix = "_" + hashlib.sha256(ident_source.encode("utf-8")).hexdigest()[:8]
+    max_raw = max(4, 128 - len(prefix) - 1 - len(suffix))
     raw = raw[:max_raw].rstrip("_")
     if not raw or not raw[0].isalpha() or raw in JAVA_KEYWORDS:
         raw = ("wf_" + (raw or "face"))[:max_raw].rstrip("_")
-    return f"{prefix}.{raw}"
+    return f"{prefix}.{raw}{suffix}"
 
 
 def _res_name(idx, layer_id):
@@ -215,7 +218,16 @@ def _save_clean_png(image, dest: Path):
     dest.write_bytes(out.getvalue())
 
 
-def _render_hand_bitmap(layer, dest: Path):
+def _is_aod_outline(layer, aod_cfg, *, force_hide=False):
+    return (
+        bool(aod_cfg.get("enabled", True))
+        and not force_hide
+        and layer.get("aodVisible") is True
+        and layer.get("aodStyle", "keep") == "outline"
+    )
+
+
+def _render_hand_bitmap(layer, dest: Path, *, outline=False):
     length_px = max(4, round(layer["length"] * CANVAS_SIZE))
     half_w = max(1.0, (layer["width"] * CANVAS_SIZE) / 2.0)
     pivot_r = layer.get("pivotRadius", 0.0) * CANVAS_SIZE
@@ -233,11 +245,16 @@ def _render_hand_bitmap(layer, dest: Path):
         (cx + half_w * 0.65, cy - length_px),
         (cx + half_w, cy),
     ]
-    draw.polygon(poly, fill=white)
+    if outline:
+        draw.polygon(poly, fill=(0, 0, 0, 0), outline=white, width=1)
+    else:
+        draw.polygon(poly, fill=white)
     if pivot_r > 0:
-        draw.ellipse(
-            (cx - pivot_r, cy - pivot_r, cx + pivot_r, cy + pivot_r), fill=white
-        )
+        bbox = (cx - pivot_r, cy - pivot_r, cx + pivot_r, cy + pivot_r)
+        if outline:
+            draw.ellipse(bbox, fill=(0, 0, 0, 0), outline=white, width=1)
+        else:
+            draw.ellipse(bbox, fill=white)
     _save_clean_png(img, dest)
     return box_size
 
@@ -304,6 +321,12 @@ class WearOsWffEmitter:
                 layer_resources[layer["id"]] = rname
             elif ltype == "hand":
                 box_size = _render_hand_bitmap(layer, drawable_dir / f"{rname}.png")
+                if _is_aod_outline(
+                    layer, aod_cfg, force_hide=(layer["unit"] == "second")
+                ):
+                    _render_hand_bitmap(
+                        layer, drawable_dir / f"{rname}_aod.png", outline=True
+                    )
                 layer_resources[layer["id"]] = rname
                 hand_boxes[layer["id"]] = box_size
 
@@ -482,13 +505,17 @@ class WearOsWffEmitter:
                     align="CENTER",
                     alpha="0",
                 )
-                ET.SubElement(
+                ambient_font = ET.SubElement(
                     ambient_tt,
                     "Font",
                     family=font_family,
                     size=font_size,
-                    color=ambient_color,
+                    color="#000000" if style == "outline" else ambient_color,
                 )
+                if style == "outline":
+                    ET.SubElement(
+                        ambient_font, "Outline", color=ambient_color, width="2"
+                    )
                 ET.SubElement(
                     ambient_tt,
                     "Variant",
@@ -496,7 +523,7 @@ class WearOsWffEmitter:
                     target="alpha",
                     value=ambient_alpha,
                 )
-                if style in ("dim", "outline") or layer.get("aodColor"):
+                if style == "dim" or (style != "outline" and layer.get("aodColor")):
                     ET.SubElement(
                         ambient_tt,
                         "Variant",
@@ -518,21 +545,44 @@ class WearOsWffEmitter:
                 align="CENTER",
             )
             ET.SubElement(tt, "Font", family=font_family, size=font_size, color=color)
-            _append_aod_variants(dc, layer, aod_cfg)
+            if _is_aod_outline(layer, aod_cfg):
+                ambient_color = _aod_tint(layer, aod_cfg)
+                ET.SubElement(
+                    tt, "Variant", mode="AMBIENT", target="alpha", value="0"
+                )
+                ambient_tt = ET.SubElement(
+                    dc,
+                    "TimeText",
+                    format=fmt,
+                    hourFormat=hour_fmt,
+                    x="0",
+                    y="0",
+                    width=str(w),
+                    height=str(h),
+                    align="CENTER",
+                    alpha="0",
+                )
+                ambient_font = ET.SubElement(
+                    ambient_tt,
+                    "Font",
+                    family=font_family,
+                    size=font_size,
+                    color="#000000",
+                )
+                ET.SubElement(
+                    ambient_font, "Outline", color=ambient_color, width="2"
+                )
+                ET.SubElement(
+                    ambient_tt,
+                    "Variant",
+                    mode="AMBIENT",
+                    target="alpha",
+                    value="178",
+                )
+            else:
+                _append_aod_variants(dc, layer, aod_cfg)
 
-    def _emit_date(self, scene, layer, aod_cfg):
-        x, y, w, h = _bounds(layer)
-        part = ET.SubElement(
-            scene, "PartText", x=str(x), y=str(y), width=str(w), height=str(h)
-        )
-        text_el = ET.SubElement(part, "Text", align="CENTER")
-        font_el = ET.SubElement(
-            text_el,
-            "Font",
-            family=_sanitize_xml_text(_font_family(layer)),
-            size=str(_font_px(layer, 0.07)),
-            color=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
-        )
+    def _populate_date_font(self, font_el, layer):
         fmt = _sanitize_xml_text(layer.get("format", "dd"))
         tpl_el = ET.SubElement(font_el, "Template")
         if fmt == "MM-dd":
@@ -546,7 +596,51 @@ class WearOsWffEmitter:
         else:
             tpl_el.text = "%s"
             ET.SubElement(tpl_el, "Parameter", expression="[DAY_OF_MONTH]")
-        _append_aod_variants(part, layer, aod_cfg)
+
+    def _emit_date(self, scene, layer, aod_cfg):
+        x, y, w, h = _bounds(layer)
+        font_family = _sanitize_xml_text(_font_family(layer))
+        font_size = str(_font_px(layer, 0.07))
+        color = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+        part = ET.SubElement(
+            scene, "PartText", x=str(x), y=str(y), width=str(w), height=str(h)
+        )
+        text_el = ET.SubElement(part, "Text", align="CENTER")
+        font_el = ET.SubElement(
+            text_el,
+            "Font",
+            family=font_family,
+            size=font_size,
+            color=color,
+        )
+        self._populate_date_font(font_el, layer)
+        if _is_aod_outline(layer, aod_cfg):
+            ambient_color = _aod_tint(layer, aod_cfg)
+            ET.SubElement(part, "Variant", mode="AMBIENT", target="alpha", value="0")
+            aod_part = ET.SubElement(
+                scene,
+                "PartText",
+                x=str(x),
+                y=str(y),
+                width=str(w),
+                height=str(h),
+                alpha="0",
+            )
+            aod_text = ET.SubElement(aod_part, "Text", align="CENTER")
+            aod_font = ET.SubElement(
+                aod_text,
+                "Font",
+                family=font_family,
+                size=font_size,
+                color="#000000",
+            )
+            ET.SubElement(aod_font, "Outline", color=ambient_color, width="2")
+            self._populate_date_font(aod_font, layer)
+            ET.SubElement(
+                aod_part, "Variant", mode="AMBIENT", target="alpha", value="178"
+            )
+        else:
+            _append_aod_variants(part, layer, aod_cfg)
 
     def _emit_hand(self, scene, layer, aod_cfg, resource_name, box_size):
         analog = ET.SubElement(
@@ -577,9 +671,30 @@ class WearOsWffEmitter:
             pivotY="0.5",
             tintColor=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
         )
-        _append_aod_variants(
-            hand_el, layer, aod_cfg, force_hide=(unit == "second")
-        )
+        if _is_aod_outline(layer, aod_cfg, force_hide=(unit == "second")):
+            ET.SubElement(
+                hand_el, "Variant", mode="AMBIENT", target="alpha", value="0"
+            )
+            aod_hand_el = ET.SubElement(
+                analog,
+                tag,
+                resource=f"{resource_name}_aod",
+                x=str(hx),
+                y=str(hy),
+                width=str(box_size),
+                height=str(box_size),
+                pivotX="0.5",
+                pivotY="0.5",
+                alpha="0",
+                tintColor=_aod_tint(layer, aod_cfg),
+            )
+            ET.SubElement(
+                aod_hand_el, "Variant", mode="AMBIENT", target="alpha", value="178"
+            )
+        else:
+            _append_aod_variants(
+                hand_el, layer, aod_cfg, force_hide=(unit == "second")
+            )
 
     def _resolve_metric_expr(self, layer, warnings, allow_weather=True):
         binding = layer["binding"]
@@ -599,20 +714,7 @@ class WearOsWffEmitter:
             return None
         return METRIC_EXPRESSIONS.get(binding)
 
-    def _emit_metric(self, scene, layer, aod_cfg, warnings):
-        x, y, w, h = _bounds(layer)
-        part = ET.SubElement(
-            scene, "PartText", x=str(x), y=str(y), width=str(w), height=str(h)
-        )
-        text_el = ET.SubElement(part, "Text", align="CENTER")
-        font_el = ET.SubElement(
-            text_el,
-            "Font",
-            family=_sanitize_xml_text(_font_family(layer)),
-            size=str(_font_px(layer, 0.07)),
-            color=_sanitize_xml_text(layer.get("color", "#FFFFFF")),
-        )
-        expr = self._resolve_metric_expr(layer, warnings)
+    def _populate_metric_font(self, font_el, layer, expr):
         if expr is None:
             font_el.text = "--"
         else:
@@ -628,7 +730,52 @@ class WearOsWffEmitter:
                     ET.SubElement(tpl_el, "Parameter", expression=expr)
             else:
                 font_el.text = tpl
-        _append_aod_variants(part, layer, aod_cfg)
+
+    def _emit_metric(self, scene, layer, aod_cfg, warnings):
+        x, y, w, h = _bounds(layer)
+        font_family = _sanitize_xml_text(_font_family(layer))
+        font_size = str(_font_px(layer, 0.07))
+        color = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+        expr = self._resolve_metric_expr(layer, warnings)
+        part = ET.SubElement(
+            scene, "PartText", x=str(x), y=str(y), width=str(w), height=str(h)
+        )
+        text_el = ET.SubElement(part, "Text", align="CENTER")
+        font_el = ET.SubElement(
+            text_el,
+            "Font",
+            family=font_family,
+            size=font_size,
+            color=color,
+        )
+        self._populate_metric_font(font_el, layer, expr)
+        if _is_aod_outline(layer, aod_cfg):
+            ambient_color = _aod_tint(layer, aod_cfg)
+            ET.SubElement(part, "Variant", mode="AMBIENT", target="alpha", value="0")
+            aod_part = ET.SubElement(
+                scene,
+                "PartText",
+                x=str(x),
+                y=str(y),
+                width=str(w),
+                height=str(h),
+                alpha="0",
+            )
+            aod_text = ET.SubElement(aod_part, "Text", align="CENTER")
+            aod_font = ET.SubElement(
+                aod_text,
+                "Font",
+                family=font_family,
+                size=font_size,
+                color="#000000",
+            )
+            ET.SubElement(aod_font, "Outline", color=ambient_color, width="2")
+            self._populate_metric_font(aod_font, layer, expr)
+            ET.SubElement(
+                aod_part, "Variant", mode="AMBIENT", target="alpha", value="178"
+            )
+        else:
+            _append_aod_variants(part, layer, aod_cfg)
 
     def _emit_arc(self, scene, layer, aod_cfg, warnings):
         x, y, w, h = _bounds(layer)
@@ -670,6 +817,9 @@ class WearOsWffEmitter:
             binding = fallback if fallback in METRIC_EXPRESSIONS else "battery_pct"
             expr = METRIC_EXPRESSIONS[binding]
         goal = layer.get("goal") or DEFAULT_ARC_GOALS.get(binding, 100)
+        transform_expr = (
+            f"({start_angle} + ({sweep_angle}) * clamp(({expr}) / {goal}, 0, 1))"
+        )
 
         fg = ET.SubElement(
             part,
@@ -688,13 +838,42 @@ class WearOsWffEmitter:
             thickness=str(stroke_px),
             cap="ROUND",
         )
-        ET.SubElement(
-            fg,
-            "Transform",
-            target="endAngle",
-            value=f"({start_angle} + ({sweep_angle}) * clamp(({expr}) / {goal}, 0, 1))",
-        )
-        _append_aod_variants(part, layer, aod_cfg)
+        ET.SubElement(fg, "Transform", target="endAngle", value=transform_expr)
+        if _is_aod_outline(layer, aod_cfg):
+            ambient_color = _aod_tint(layer, aod_cfg)
+            ET.SubElement(part, "Variant", mode="AMBIENT", target="alpha", value="0")
+            aod_part = ET.SubElement(
+                scene,
+                "PartDraw",
+                x=str(x),
+                y=str(y),
+                width=str(w),
+                height=str(h),
+                alpha="0",
+            )
+            aod_fg = ET.SubElement(
+                aod_part,
+                "Arc",
+                centerX=center_x,
+                centerY=center_y,
+                width=str(arc_w),
+                height=str(arc_h),
+                startAngle=str(start_angle),
+                endAngle=str(end_angle),
+            )
+            ET.SubElement(
+                aod_fg,
+                "Stroke",
+                color=ambient_color,
+                thickness=str(max(1, stroke_px // 3)),
+                cap="ROUND",
+            )
+            ET.SubElement(aod_fg, "Transform", target="endAngle", value=transform_expr)
+            ET.SubElement(
+                aod_part, "Variant", mode="AMBIENT", target="alpha", value="178"
+            )
+        else:
+            _append_aod_variants(part, layer, aod_cfg)
 
     def _build_manifest_xml(self, build, package_name):
         ET.register_namespace("android", ANDROID_NS)
