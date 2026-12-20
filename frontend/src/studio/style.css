@@ -1,50 +1,227 @@
-main.workspace {
-  width: min(1290px, 94%);
-  margin: 24px auto;
+/* ── Full-bleed Studio Shell & Responsive Sidebar Drawer ─────────────── */
+main.studio-shell {
+  width: 100%;
+  margin: 0;
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  min-height: calc(100vh - 56px);
+  min-height: calc(100dvh - 56px);
+  background: #f6f8fb;
+  align-items: stretch;
 }
-.workspace .heading h1 {
-  font-size: 28px;
-  margin-top: 4px;
+.studio-sidebar-wrap {
+  min-width: 0;
+  position: sticky;
+  top: 56px;
+  height: calc(100vh - 56px);
+  height: calc(100dvh - 56px);
+  align-self: start;
+  background: #fff;
+  border-right: 1px solid #e5eaf1;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  z-index: 20;
 }
-.workspace .heading select {
-  width: auto;
-  max-width: 260px;
+.studio-backdrop {
+  display: none;
 }
-.workspace .tabs {
-  margin: 10px 0 16px;
+.studio-main {
+  min-width: 0;
+  padding: 18px 24px 28px;
+  background: #f6f8fb;
 }
+.studio-main > .panel:first-child {
+  margin-top: 0;
+}
+
+/* ── Compact Studio Header & Segmented OS Switcher ──────────────────── */
+.studio-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e5eaf1;
+}
+.studio-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.studio-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  color: #14273c;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+.studio-role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: #5c6c81;
+  background: #eaf0f7;
+  border: 1px solid #dde5f0;
+  white-space: nowrap;
+}
+.studio-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+.os-segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #e9eef5;
+  border: 1px solid #dfe6f0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.os-segmented::-webkit-scrollbar {
+  display: none;
+}
+.os-segmented button {
+  border: 0;
+  background: transparent;
+  color: #4d6077;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  padding: 6px 12px;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.os-segmented button:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: rgba(255, 255, 255, 0.6);
+  color: #14273c;
+}
+.os-segmented button[aria-pressed="true"] {
+  background: #fff;
+  color: #145ede;
+  font-weight: 650;
+  box-shadow:
+    0 1px 3px rgba(20, 39, 60, 0.1),
+    0 0 0 1px rgba(20, 94, 222, 0.08);
+}
+.studio-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #5c6c81;
+  white-space: nowrap;
+}
+.studio-status:not(:has(.dot, .status-dot, .studio-status-dot))::before,
+.studio-status .dot,
+.studio-status .status-dot,
+.studio-status .studio-status-dot {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22a06b;
+  box-shadow: 0 0 0 3px rgba(34, 160, 107, 0.14);
+  flex-shrink: 0;
+}
+.studio-status.busy:not(:has(.dot, .status-dot, .studio-status-dot))::before,
+.studio-status[data-busy="true"]:not(:has(.dot, .status-dot, .studio-status-dot))::before,
+.studio-status.busy .dot,
+.studio-status.busy .status-dot,
+.studio-status.busy .studio-status-dot {
+  background: #145ede;
+  box-shadow: 0 0 0 3px rgba(20, 94, 222, 0.16);
+}
+.studio-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  color: #32465e;
+  background: #fff;
+  border: 1px solid #d9e1ec;
+  white-space: nowrap;
+}
+.studio-refresh-btn:hover:not(:disabled) {
+  background: #eaf2ff;
+  border-color: #bed2ec;
+  color: #145ede;
+}
+.studio-refresh-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+/* ── Editor Workspace & Controls ────────────────────────────────────── */
 .work {
   font-size: 14px;
-  color: #1c304b;
+  color: #14273c;
+  min-width: 0;
+}
+.work > [role="alert"],
+.work > .notice {
+  margin: 0 0 14px;
+  border: 1px solid #e5eaf1;
+}
+.work > [role="alert"] {
+  background: #fff7f6;
+  border-color: #f2cfca;
+}
+.work > .notice {
+  background: #f4f8ff;
+  border-color: #d6e4fb;
 }
 .work button,
 .work select,
 .work input,
-.work textarea,
-.workspace .heading button {
+.work textarea {
   font: inherit;
   padding: 8px 12px;
   border-radius: 9px;
 }
 .work button[aria-pressed="true"] {
-  background: #e3eeff;
-  color: #1453bb;
+  background: #eaf2ff;
+  color: #145ede;
   border-color: #b7d2fa;
-}
-.work .toolbar {
-  margin: 0 0 16px;
-}
-.toolbar nav {
-  gap: 6px;
-}
-.toolbar nav button {
-  background: none;
-  border-color: transparent;
 }
 .work h3 {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: 0;
+  color: #14273c;
 }
 .work h3:not(:first-child) {
   margin-top: 20px;
@@ -60,12 +237,12 @@ main.workspace {
 }
 .work label {
   font-size: 13px;
-  color: #4f637b;
+  color: #5c6c81;
   gap: 4px;
 }
 .work input[type="range"] {
   padding: 0;
-  accent-color: #1263df;
+  accent-color: #145ede;
 }
 .work input[type="color"] {
   height: 38px;
@@ -83,8 +260,8 @@ main.workspace {
 .sign,
 .collab {
   display: grid;
-  grid-template-columns: minmax(210px, 0.88fr) minmax(325px, 2.25fr) minmax(
-      250px,
+  grid-template-columns: minmax(200px, 0.85fr) minmax(300px, 2.2fr) minmax(
+      230px,
       1fr
     );
   gap: 16px;
@@ -98,36 +275,38 @@ main.workspace {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 12px;
-  border-radius: 17px;
+  border-radius: 16px;
   background: #fff;
-  border: 1px solid #e1e6ef;
-  padding: 18px;
+  border: 1px solid #e5eaf1;
+  padding: 16px;
 }
 .work .stage {
-  padding: 18px;
+  padding: 16px;
   align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: center;
-  background-color: #e8eef5;
-  background-image: radial-gradient(#c5d1e0 0.85px, transparent 0.85px);
-  background-size: 15px 15px;
-  border-color: #d6e0eb;
-  min-height: 530px;
+  background-color: #edf2f8;
+  background-image: radial-gradient(#c7d3e2 0.9px, transparent 0.9px);
+  background-size: 16px 16px;
+  border-color: #dde5f0;
+  min-height: 510px;
 }
 .stage nav {
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   background: #fff;
-  border-radius: 12px;
-  padding: 5px;
-  box-shadow: 0 3px 10px #1128460c;
+  border: 1px solid #e5eaf1;
+  border-radius: 11px;
+  padding: 4px;
+  box-shadow: 0 2px 8px rgba(17, 40, 70, 0.05);
 }
 .stage nav button,
 .stage nav select {
   border: 0;
   width: auto;
-  padding: 6px 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
 }
 .stage label input {
   max-width: 76px;
@@ -136,7 +315,7 @@ main.workspace {
   display: grid;
   place-items: center;
   width: 100%;
-  min-height: 310px;
+  min-height: 300px;
   flex: 1;
 }
 .device {
@@ -152,7 +331,7 @@ main.workspace {
   box-shadow:
     0 19px 38px -10px #08224b60,
     inset 0 1px 3px white;
-  max-width: 400px;
+  max-width: 380px;
 }
 .device .face {
   border-radius: 21% / 17%;
@@ -208,7 +387,7 @@ main.workspace {
   object-fit: cover;
 }
 .work .swatches button[aria-pressed="true"] {
-  outline: 2px solid #3574db;
+  outline: 2px solid #145ede;
 }
 .work .pair,
 .sign {
@@ -217,7 +396,7 @@ main.workspace {
   gap: 12px;
 }
 .collab {
-  grid-template-columns: minmax(230px, 1fr) minmax(0, 2.6fr);
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 2.5fr);
 }
 .work .compare {
   background: #edf2f8;
@@ -249,7 +428,7 @@ main.workspace {
 }
 .remark {
   padding: 12px 0;
-  border-top: 1px solid #e1e6ef;
+  border-top: 1px solid #e5eaf1;
 }
 .work .compare.trio {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -307,12 +486,12 @@ main.workspace {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  background: #e3eeff;
-  color: #1453bb;
+  background: #eaf2ff;
+  color: #145ede;
 }
 .badge-changed {
-  background: #e3eeff;
-  color: #1453bb;
+  background: #eaf2ff;
+  color: #145ede;
 }
 .badge-preserved {
   background: #e5f7ee;
@@ -329,9 +508,9 @@ main.workspace {
   justify-content: center;
   padding: 9px 12px;
   border-radius: 9px;
-  background: #eef5ff;
+  background: #eaf2ff;
   border: 1px solid #b7d2fa;
-  color: #1453bb;
+  color: #145ede;
   font-weight: 600;
 }
 .frames-list,
@@ -349,7 +528,7 @@ main.workspace {
   display: grid;
   gap: 8px;
   padding: 10px;
-  border: 1px solid #e1e6ef;
+  border: 1px solid #e5eaf1;
   border-radius: 10px;
   background: #f8fafc;
 }
@@ -366,7 +545,7 @@ main.workspace {
   font-size: 12px;
 }
 .build-card {
-  border-top: 1px solid #e1e6ef;
+  border-top: 1px solid #e5eaf1;
   padding-top: 10px;
   display: grid;
   gap: 6px;
@@ -375,42 +554,109 @@ main.workspace {
   word-break: break-all;
   font-size: 11px;
 }
-@media (min-width: 961px) {
+
+/* ── Desktop Sticky Stage (3-col board only) ────────────────────────── */
+@media (min-width: 1121px) {
   .work .stage {
     align-self: start;
-    min-height: 630px;
+    min-height: min(600px, calc(100vh - 170px));
+    min-height: min(600px, calc(100dvh - 170px));
     position: sticky;
-    top: 15px;
+    top: 72px;
   }
 }
-@media (max-width: 960px) {
-  .multi-grid,
-  .work .compare.quad {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 680px) {
-  .work .compare.trio,
-  .work .compare.quad,
-  .multi-grid {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 960px) {
+
+/* ── Mid-width (961px–1120px & below): 2-col board with stage on top ── */
+@media (max-width: 1120px) {
   .board {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .stage {
-    grid-area: 1/1/2/3;
+  .board .stage {
+    grid-area: 1 / 1 / 2 / 3;
   }
   .surface {
     max-width: 440px;
   }
   .work .stage {
-    min-height: 420px;
+    min-height: 430px;
+  }
+  .multi-grid,
+  .work .compare.quad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ── Tablet / Mobile (<= 960px): Collapsible Sidebar Drawer ─────────── */
+@media (max-width: 960px) {
+  main.studio-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studio-sidebar-wrap {
+    position: fixed;
+    top: 56px;
+    left: 0;
+    bottom: 0;
+    width: min(272px, 84vw);
+    max-width: 100%;
+    align-self: stretch;
+    height: calc(100vh - 56px);
+    height: calc(100dvh - 56px);
+    z-index: 60;
+    box-shadow: 0 18px 42px rgba(15, 31, 56, 0.18);
+    transform: translateX(-104%);
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .studio-sidebar-wrap.open {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .studio-backdrop {
+    display: block;
+    position: fixed;
+    inset: 56px 0 0 0;
+    background: rgba(15, 29, 51, 0.38);
+    backdrop-filter: blur(2px);
+    z-index: 50;
+  }
+  .studio-main {
+    padding: 16px 18px 26px;
+  }
+}
+
+@media (max-width: 960px) and (prefers-reduced-motion: no-preference) {
+  .studio-sidebar-wrap {
+    transition:
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0.22s ease;
+  }
+}
+
+/* ── Mobile (<= 680px): Single-column stack ─────────────────────────── */
 @media (max-width: 680px) {
+  .studio-main {
+    padding: 14px 14px 24px;
+  }
+  .studio-header {
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    gap: 10px;
+  }
+  .studio-title {
+    font-size: 19px;
+    max-width: 100%;
+  }
+  .studio-header-right {
+    width: 100%;
+    margin-inline-start: 0;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .os-segmented button {
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
   .board,
   .sign,
   .collab {
@@ -421,24 +667,17 @@ main.workspace {
   .stage {
     order: -1;
   }
-  .work .toolbar nav {
-    gap: 1px;
-  }
-  .work .toolbar nav button {
-    font-size: 13px;
-    padding: 8px;
+  .work .compare.trio,
+  .work .compare.quad,
+  .multi-grid {
+    grid-template-columns: 1fr;
   }
   .work .stage {
     padding: 12px;
+    min-height: 380px;
   }
   .work .compare {
     padding: 10px;
-  }
-  .workspace .heading {
-    gap: 10px;
-  }
-  .workspace .heading select {
-    max-width: 160px;
   }
   .work .box {
     padding: 15px;

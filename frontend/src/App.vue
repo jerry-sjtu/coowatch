@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   ref,
+  watch,
   onMounted,
   onUnmounted,
   defineAsyncComponent,
@@ -16,10 +17,13 @@ import {
   type Release,
   type Platform,
 } from "./api";
+import AccountMenu from "./AccountMenu.vue";
 import Dial from "./Dial.vue";
 import EntryForm from "./EntryForm.vue";
 import Home from "./Home.vue";
-import type { DashboardSection } from "./dashboard/shared";
+import { SECTION_META, type DashboardSection } from "./dashboard/shared";
+import StudioSidebar from "./studio/StudioSidebar.vue";
+import type { EditorStatus, EditorTab, StudioTab } from "./studio/types";
 
 const Desk = defineAsyncComponent(() => import("./Desk.vue"));
 const Editor = defineAsyncComponent(() => import("./studio/Editor.vue"));
@@ -71,7 +75,15 @@ function buildHash(
   return section === "overview" ? "#/dashboard" : "#/dashboard/" + section;
 }
 
-const editing = ref(true);
+const studioTab = ref<StudioTab>("Design");
+const sidebarOpen = ref(false);
+const editorRef = ref<{ triggerRefresh?: () => void } | null>(null);
+const editorStatus = ref<EditorStatus>({
+  headSeq: null,
+  label: "",
+  busy: false,
+});
+const reloadingPackages = ref(false);
 const seed = new URLSearchParams(location.hash.slice(1));
 const hadInviteSeed = seed.has("invite");
 const invite = ref(
@@ -98,6 +110,7 @@ async function join() {
   }
 }
 async function createProject() {
+  sidebarOpen.value = false;
   const name = prompt("Enter a name for the new watch face");
   if (!name?.trim()) return;
   try {
@@ -165,6 +178,7 @@ function navigate(
   section: DashboardSection = "overview",
   replace = false,
 ) {
+  sidebarOpen.value = false;
   if (targetView === "dashboard") {
     dashboardSection.value = section;
   }
@@ -178,6 +192,23 @@ function navigate(
     }
   }
   window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function handleAccountNavigate(
+  targetView: "dashboard" | "desk",
+  section?: DashboardSection,
+) {
+  navigate(targetView, section ?? "overview");
+}
+
+function handleProjectsBreadcrumbClick() {
+  if (window.matchMedia("(max-width: 960px)").matches) {
+    sidebarOpen.value = !sidebarOpen.value;
+    return;
+  }
+  if (enabled.value) {
+    studioTab.value = "Design";
+  }
 }
 
 function handleDashboardNavigate(section: DashboardSection) {
@@ -214,6 +245,88 @@ const releases = computed(
 const enabled = computed(() =>
   workspace.value?.enabled.includes(platform.value),
 );
+const isStudioView = computed(() =>
+  Boolean(session.value?.user && view.value === "studio" && !preview),
+);
+const effectiveStudioTab = computed<StudioTab>(() =>
+  workspace.value && !enabled.value ? "Packages & Tests" : studioTab.value,
+);
+const isEditorTabActive = computed(
+  () =>
+    Boolean(workspace.value && enabled.value) &&
+    effectiveStudioTab.value !== "Packages & Tests",
+);
+const activeEditorTab = computed<EditorTab>(() =>
+  effectiveStudioTab.value === "Packages & Tests"
+    ? "Design"
+    : effectiveStudioTab.value,
+);
+const statusHeadText = computed(() => {
+  const seq = isEditorTabActive.value
+    ? editorStatus.value.headSeq
+    : (workspace.value?.heads[platform.value]?.seq ?? null);
+  return seq ? `Mainline v${seq}` : "No mainline yet";
+});
+const statusSaveText = computed(() => {
+  if (!workspace.value) return "Loading…";
+  if (!enabled.value) return "Read-only";
+  if (!isEditorTabActive.value) {
+    return reloadingPackages.value ? "Refreshing…" : "Packages";
+  }
+  return editorStatus.value.label || "Saved";
+});
+const statusBusy = computed(() =>
+  isEditorTabActive.value ? editorStatus.value.busy : reloadingPackages.value,
+);
+
+watch(isStudioView, (active) => {
+  if (!active) sidebarOpen.value = false;
+});
+
+async function selectProject(next: Project) {
+  sidebarOpen.value = false;
+  if (project.value?.id === next.id) return;
+  project.value = next;
+  editorStatus.value = { headSeq: null, label: "", busy: false };
+  await reload();
+  if (!enabled.value && workspace.value?.enabled.length) {
+    platform.value = workspace.value.enabled[0];
+  }
+}
+
+function selectStudioTab(next: StudioTab) {
+  if (workspace.value && !enabled.value && next !== "Packages & Tests") return;
+  studioTab.value = next;
+  sidebarOpen.value = false;
+  if (next === "Packages & Tests") {
+    reload(true);
+  }
+}
+
+function selectPlatform(next: Platform) {
+  if (platform.value === next) return;
+  platform.value = next;
+  editorStatus.value = { headSeq: null, label: "", busy: false };
+}
+
+async function handleStudioRefresh() {
+  if (isEditorTabActive.value && editorRef.value?.triggerRefresh) {
+    editorRef.value.triggerRefresh();
+    return;
+  }
+  reloadingPackages.value = true;
+  try {
+    await reload(true);
+  } finally {
+    reloadingPackages.value = false;
+  }
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && sidebarOpen.value) {
+    sidebarOpen.value = false;
+  }
+}
 const closedOsHead = computed(() => {
   if (
     project.value?.role !== "owner" ||
@@ -352,10 +465,12 @@ async function signout() {
 }
 onMounted(() => {
   window.addEventListener("hashchange", handleHashChange);
+  window.addEventListener("keydown", handleGlobalKeydown);
   init();
 });
 onUnmounted(() => {
   window.removeEventListener("hashchange", handleHashChange);
+  window.removeEventListener("keydown", handleGlobalKeydown);
   if (previewUrl.value) {
     URL.revokeObjectURL(previewUrl.value);
     previewUrl.value = "";
@@ -364,87 +479,124 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header>
-    <a
-      class="brand"
-      href="#/home"
-      aria-label="Coowatch Home"
-      @click.prevent="navigate('home')"
-    >
-      <svg viewBox="0 0 36 36" width="32" aria-hidden="true">
-        <circle
-          cx="18"
-          cy="18"
-          r="15"
-          stroke="currentColor"
-          stroke-width="4"
-          fill="none"
-        />
-        <path
-          d="M9 17l5 6 9-12M18 18l5 5 5-7"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="3.2"
-          stroke-linejoin="round"
-        /></svg
-      ><span>Coowatch</span>
-    </a>
-    <nav v-if="session?.user" class="top-nav" aria-label="Primary">
-      <button
-        class="plain"
-        :class="{ active: view === 'home' }"
-        :aria-current="view === 'home' ? 'page' : undefined"
-        @click="navigate('home')"
+  <header class="app-header" :class="{ 'is-studio': isStudioView }">
+    <div class="app-header-left">
+      <div class="app-brand-slot">
+        <button
+          v-if="isStudioView"
+          type="button"
+          class="mobile-menu-btn"
+          aria-label="Toggle workspace navigation"
+          :aria-expanded="sidebarOpen"
+          @click="sidebarOpen = !sidebarOpen"
+        >
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+          </svg>
+        </button>
+        <a
+          class="brand"
+          href="#/home"
+          aria-label="Coowatch Home"
+          @click.prevent="navigate('home')"
+        >
+          <svg viewBox="0 0 36 36" width="26" height="26" aria-hidden="true">
+            <circle
+              cx="18"
+              cy="18"
+              r="15"
+              stroke="currentColor"
+              stroke-width="4"
+              fill="none"
+            />
+            <path
+              d="M9 17l5 6 9-12M18 18l5 5 5-7"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="3.2"
+              stroke-linejoin="round"
+            /></svg
+          ><span>Coowatch</span>
+        </a>
+      </div>
+
+      <nav
+        v-if="session?.user && !preview && view !== 'home'"
+        class="app-breadcrumb"
+        aria-label="Breadcrumb"
       >
-        Home
-      </button>
+        <template v-if="view === 'studio'">
+          <button
+            type="button"
+            class="crumb-link"
+            @click="handleProjectsBreadcrumbClick"
+          >
+            Projects
+          </button>
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span class="crumb-current" :title="project?.name || 'New Project'">
+            {{ project?.name || "New Project" }}
+          </span>
+        </template>
+        <template v-else-if="view === 'dashboard'">
+          <button
+            type="button"
+            class="crumb-link"
+            @click="navigate('studio')"
+          >
+            Studio
+          </button>
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <button
+            type="button"
+            class="crumb-link"
+            @click="navigate('dashboard', 'overview')"
+          >
+            Dashboard
+          </button>
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span class="crumb-current">
+            {{ SECTION_META[dashboardSection]?.title || "Overview" }}
+          </span>
+        </template>
+        <template v-else-if="view === 'desk'">
+          <button
+            type="button"
+            class="crumb-link"
+            @click="navigate('studio')"
+          >
+            Studio
+          </button>
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span class="crumb-current">Publishing &amp; Payouts</span>
+        </template>
+      </nav>
+    </div>
+
+    <div v-if="session?.user" class="app-header-right">
       <button
-        class="plain"
-        :class="{
-          active: view === 'dashboard' && dashboardSection !== 'settings',
-        }"
-        :aria-current="
-          view === 'dashboard' && dashboardSection !== 'settings'
-            ? 'page'
-            : undefined
-        "
-        @click="navigate('dashboard', 'overview')"
-      >
-        Dashboard
-      </button>
-      <button
-        class="plain"
-        :class="{ active: view === 'studio' }"
-        :aria-current="view === 'studio' ? 'page' : undefined"
+        v-if="view === 'home'"
+        type="button"
+        class="primary header-studio-cta"
         @click="navigate('studio')"
       >
-        Studio
+        Open Studio
       </button>
-      <button
-        class="plain"
-        :class="{ active: view === 'desk' }"
-        :aria-current="view === 'desk' ? 'page' : undefined"
-        @click="navigate('desk')"
-      >
-        Publishing &amp; Payouts
-      </button>
-      <span class="nav-sep" aria-hidden="true"></span>
-      <button
-        class="plain user-btn"
-        :class="{
-          active: view === 'dashboard' && dashboardSection === 'settings',
-        }"
-        :aria-current="
-          view === 'dashboard' && dashboardSection === 'settings'
-            ? 'page'
-            : undefined
-        "
-        @click="navigate('dashboard', 'settings')"
-      >
-        {{ session.user.name }}
-      </button>
-      <button class="signout-btn" @click="signout">Sign out</button>
-    </nav>
+      <AccountMenu
+        :user-name="session.user.name"
+        @navigate="handleAccountNavigate"
+        @signout="signout"
+      />
+    </div>
     <nav v-else class="top-nav" aria-label="Primary">
       <button
         class="plain"
@@ -466,11 +618,264 @@ onUnmounted(() => {
   </header>
   <main
     :class="{
-      workspace: Boolean(session?.user && (view === 'studio' || view === 'desk')),
-      'wide-shell': view === 'home' || view === 'dashboard',
+      'studio-shell': isStudioView,
+      'wide-shell':
+        !preview &&
+        (view === 'home' ||
+          view === 'dashboard' ||
+          Boolean(session?.user && view === 'desk')),
     }"
   >
-    <section v-if="preview" class="panel" style="text-align: center">
+    <template v-if="isStudioView && session?.user">
+      <div
+        v-if="sidebarOpen"
+        class="studio-backdrop"
+        aria-hidden="true"
+        @click="sidebarOpen = false"
+      ></div>
+      <div class="studio-sidebar-wrap" :class="{ open: sidebarOpen }">
+        <StudioSidebar
+          :projects="session.user.projects"
+          :active-project-id="project?.id"
+          :active-tab="effectiveStudioTab"
+          :enabled="workspace ? Boolean(enabled) : true"
+          @select-project="selectProject"
+          @select-tab="selectStudioTab"
+          @create-project="createProject"
+          @open-desk="navigate('desk')"
+        />
+      </div>
+      <div class="studio-main">
+        <div class="panel" v-if="invite">
+          <p>
+            You received a project invitation. Please confirm to join.
+          </p>
+          <button class="primary" @click="join">Accept Invite</button
+          ><button @click="clearInvite">Dismiss</button>
+        </div>
+        <p v-if="error" role="alert">
+          {{ error }} <button @click="init">Retry</button>
+        </p>
+        <p v-if="notice" class="notice" role="status">
+          {{ notice }} <button class="plain" @click="notice = ''">Close</button>
+        </p>
+        <section v-if="!project" class="panel">
+          <p>Start from a theme template, or join a collaborator's project via an invite link.</p>
+          <button class="primary" @click="createProject">New Watch Face</button>
+        </section>
+        <template v-else>
+          <div class="studio-header">
+            <div class="studio-header-left">
+              <h1 class="studio-title">{{ project.name }}</h1>
+              <span class="studio-role-pill">
+                {{ project.role === "owner" ? "Owner" : "Collaborator" }} · Private
+              </span>
+            </div>
+            <div class="studio-header-right">
+              <nav class="os-segmented" aria-label="Target platform">
+                <button
+                  v-for="p in platforms"
+                  :key="p"
+                  type="button"
+                  :aria-pressed="p === platform"
+                  @click="selectPlatform(p)"
+                >
+                  {{ names[p] }}
+                </button>
+              </nav>
+              <div class="studio-status" :class="{ busy: statusBusy }" aria-live="polite">
+                <span class="studio-status-dot" aria-hidden="true"></span>
+                <span>{{ statusHeadText }} · {{ statusSaveText }}</span>
+              </div>
+              <button
+                type="button"
+                class="studio-refresh-btn"
+                :disabled="statusBusy"
+                @click="handleStudioRefresh"
+              >
+                <svg
+                  viewBox="0 0 16 16"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M13.25 7.5A5.25 5.25 0 1 1 11.7 4.1" />
+                  <path d="M13.25 2.75v2.5h-2.5" />
+                </svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+          <p v-if="!workspace && !error">Loading workspace…</p>
+          <Editor
+            v-if="isEditorTabActive"
+            ref="editorRef"
+            :key="project.id + platform"
+            :project="project"
+            :user="session.user.id"
+            :platform="platform"
+            :release="releases[0]"
+            :tab="activeEditorTab"
+            @update:tab="studioTab = $event"
+            @status="editorStatus = $event"
+            @packages="
+              studioTab = 'Packages & Tests';
+              reload(true);
+            "
+            @sync="reload(true)"
+          />
+          <section class="studio" v-else-if="workspace">
+            <div class="art">
+              <Dial :round="platform === 'huawei' || platform === 'wearos' || platform === 'garmin'" />
+              <div class="caption">Design Preview · Not Tested</div>
+            </div>
+            <div>
+              <div class="row">
+                <h2>Packages &amp; Tests</h2>
+                <button v-if="enabled" @click="studioTab = 'Design'">
+                  Back to Editor
+                </button>
+                <a
+                  v-if="closedOsHead"
+                  class="export-link"
+                  :href="exportRevisionUrl(closedOsHead.id)"
+                  >Export Production Project (.zip) ↓</a
+                >
+                <button
+                  class="primary"
+                  :disabled="!enabled"
+                  @click="form = { mode: 'register' }"
+                >
+                  + Register Package
+                </button>
+              </div>
+              <p v-if="!enabled">Pilot for this platform is paused; historical records remain read-only.</p>
+              <div v-if="!releases.length" class="panel empty">
+                <h3>No packages registered yet</h3>
+                <p>
+                  {{
+                    platform === "apple"
+                      ? "Upload a .watchface file, then verify the installation flow in iPhone Safari."
+                      : platform === "wearos"
+                        ? "Run a Wear OS Cloud Build in the editor or upload an .apk / .aab package, then log real-device display results."
+                        : platform === "garmin"
+                          ? "Run a Garmin Cloud Build in the editor or upload a .iq / .prg package, then log real-device display results."
+                          : "Upload a .hwt file, then log real-device display results and channel trial submissions."
+                  }}
+                </p>
+              </div>
+              <article v-for="r in releases" :key="r.id" class="panel">
+                <div class="row">
+                  <h3>{{ r.name }} · {{ r.version }}</h3>
+                  <small>{{ r.author }} · {{ format(r.created) }}</small>
+                </div>
+                <p>
+                  {{
+                    r.platform === "apple"
+                      ? "Base " + r.base + " · Dependencies " + r.dependencies
+                      : r.publisher + " · " + r.region
+                  }}
+                </p>
+                <small>{{
+                  r.seq ? "Bound to mainline v" + r.seq : "Unbound to design; record only"
+                }}</small>
+                <code>SHA-256 &nbsp; {{ r.digest }}</code>
+                <nav v-if="enabled" class="actions">
+                  <a
+                    v-if="project.role === 'owner'"
+                    :href="file(r.artifact, r.platform === 'apple')"
+                    >{{
+                      r.platform === "apple"
+                        ? "Open .watchface"
+                        : r.platform === "wearos"
+                          ? "Download .apk / .aab"
+                          : r.platform === "garmin"
+                            ? "Download .iq / .prg"
+                            : "Download .hwt"
+                    }}</a
+                  >
+                  <button @click="form = { mode: 'test', release: r }">
+                    Log Device Test
+                  </button>
+                  <button
+                    v-if="r.platform === 'huawei' && project.role === 'owner'"
+                    @click="form = { mode: 'trial', release: r }"
+                  >
+                    Log Trial Submission
+                  </button>
+                </nav>
+                <p v-if="!r.tests.length">Awaiting device test</p>
+                <button
+                  v-if="r.next_tests"
+                  :disabled="paging"
+                  @click="older(r, 'tests')"
+                >
+                  Older tests
+                </button>
+                <details v-for="t in r.tests" :key="t.id">
+                  <summary>
+                    {{ t.device }} · {{ status[t.result] }} ·
+                    {{ format(t.tested_at) }}
+                    <span v-if="t.batch_id" class="badge badge-batch">
+                      Batch · {{ t.batch_id.slice(0, 8) }}
+                    </span>
+                  </summary>
+                  <p>
+                    {{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}
+                    <span v-if="t.batch_id">· Batch {{ t.batch_id }}</span>
+                  </p>
+                  <p>{{ t.notes }}</p>
+                  <a :href="file(t.photo)" target="_blank">View Photo ↗</a>
+                </details>
+                <button
+                  v-if="r.next_trials"
+                  :disabled="paging"
+                  @click="older(r, 'trials')"
+                >
+                  Older trial submissions
+                </button>
+                <details v-for="t in r.trials" :key="t.id">
+                  <summary>
+                    Huawei Trial · {{ status[t.status] }} ·
+                    {{ format(t.created) }}
+                  </summary>
+                  <p>
+                    {{ t.author }} · {{ t.reference }} · {{ t.qualification }}
+                  </p>
+                  <p>Report sample · {{ t.report_sample }}</p>
+                  <a :href="file(t.evidence)" target="_blank">View Proof ↗</a>
+                </details>
+              </article>
+              <button
+                v-if="workspace.next_releases[platform]"
+                :disabled="paging"
+                @click="older()"
+              >
+                Older packages
+              </button>
+            </div>
+            <EntryForm
+              v-if="form"
+              v-bind="form"
+              :head="workspace.heads[platform]"
+              :platform="platform"
+              :project="project"
+              @close="form = undefined"
+              @saved="
+                form = undefined;
+                reload();
+              "
+            />
+          </section>
+        </template>
+      </div>
+    </template>
+    <section v-else-if="preview" class="panel" style="text-align: center">
       <h2>Read-only Preview</h2>
       <img
         v-if="previewUrl"
@@ -624,205 +1029,6 @@ onUnmounted(() => {
         @refresh-session="refreshSession"
       />
       <Desk v-else-if="session?.user && view === 'desk'" />
-      <template v-else-if="session?.user">
-        <section v-if="!project" class="panel">
-          <p>Start from a theme template, or join a collaborator's project via an invite link.</p>
-          <button class="primary" @click="createProject">New Watch Face</button>
-        </section>
-        <template v-else>
-          <div class="row heading">
-            <div>
-              <div class="eyebrow">PRIVATE STUDIO</div>
-              <h1>{{ project.name }}</h1>
-            </div>
-            <select
-              v-if="session.user.projects.length > 1"
-              v-model="project"
-              @change="reload()"
-              aria-label="Project"
-            >
-              <option
-                v-for="pr in session.user.projects"
-                :value="pr"
-                :key="pr.id"
-              >
-                {{ pr.name }}
-              </option>
-            </select>
-            <button @click="createProject">+ New Watch Face</button
-            ><small
-              >{{ project.role === "owner" ? "Owner" : "Collaborator" }} ·
-              Private Project</small
-            >
-          </div>
-          <nav class="tabs">
-            <button
-              v-for="p in platforms"
-              :key="p"
-              :aria-pressed="p === platform"
-              @click="platform = p"
-            >
-              {{ names[p] }}
-            </button>
-          </nav>
-          <Editor
-            v-if="workspace && editing && enabled"
-            :key="project.id + platform"
-            :project="project"
-            :user="session.user.id"
-            :platform="platform"
-            :release="releases[0]"
-            @packages="
-              editing = false;
-              reload(true);
-            "
-            @sync="reload(true)"
-          />
-          <section class="studio" v-if="workspace && (!editing || !enabled)">
-            <div class="art">
-              <Dial :round="platform === 'huawei' || platform === 'wearos' || platform === 'garmin'" />
-              <div class="caption">Design Preview · Not Tested</div>
-            </div>
-            <div>
-              <div class="row">
-                <h2>Packages &amp; Tests</h2>
-                <button v-if="enabled" @click="editing = true">
-                  Back to Editor
-                </button>
-                <a
-                  v-if="closedOsHead"
-                  class="export-link"
-                  :href="exportRevisionUrl(closedOsHead.id)"
-                  >Export Production Project (.zip) ↓</a
-                >
-                <button
-                  class="primary"
-                  :disabled="!enabled"
-                  @click="form = { mode: 'register' }"
-                >
-                  + Register Package
-                </button>
-              </div>
-              <p v-if="!enabled">Pilot for this platform is paused; historical records remain read-only.</p>
-              <div v-if="!releases.length" class="panel empty">
-                <h3>No packages registered yet</h3>
-                <p>
-                  {{
-                    platform === "apple"
-                      ? "Upload a .watchface file, then verify the installation flow in iPhone Safari."
-                      : platform === "wearos"
-                        ? "Run a Wear OS Cloud Build in the editor or upload an .apk / .aab package, then log real-device display results."
-                        : platform === "garmin"
-                          ? "Run a Garmin Cloud Build in the editor or upload a .iq / .prg package, then log real-device display results."
-                          : "Upload a .hwt file, then log real-device display results and channel trial submissions."
-                  }}
-                </p>
-              </div>
-              <article v-for="r in releases" :key="r.id" class="panel">
-                <div class="row">
-                  <h3>{{ r.name }} · {{ r.version }}</h3>
-                  <small>{{ r.author }} · {{ format(r.created) }}</small>
-                </div>
-                <p>
-                  {{
-                    r.platform === "apple"
-                      ? "Base " + r.base + " · Dependencies " + r.dependencies
-                      : r.publisher + " · " + r.region
-                  }}
-                </p>
-                <small>{{
-                  r.seq ? "Bound to mainline v" + r.seq : "Unbound to design; record only"
-                }}</small>
-                <code>SHA-256 &nbsp; {{ r.digest }}</code>
-                <nav v-if="enabled" class="actions">
-                  <a
-                    v-if="project.role === 'owner'"
-                    :href="file(r.artifact, r.platform === 'apple')"
-                    >{{
-                      r.platform === "apple"
-                        ? "Open .watchface"
-                        : r.platform === "wearos"
-                          ? "Download .apk / .aab"
-                          : r.platform === "garmin"
-                            ? "Download .iq / .prg"
-                            : "Download .hwt"
-                    }}</a
-                  >
-                  <button @click="form = { mode: 'test', release: r }">
-                    Log Device Test
-                  </button>
-                  <button
-                    v-if="r.platform === 'huawei' && project.role === 'owner'"
-                    @click="form = { mode: 'trial', release: r }"
-                  >
-                    Log Trial Submission
-                  </button>
-                </nav>
-                <p v-if="!r.tests.length">Awaiting device test</p>
-                <button
-                  v-if="r.next_tests"
-                  :disabled="paging"
-                  @click="older(r, 'tests')"
-                >
-                  Older tests
-                </button>
-                <details v-for="t in r.tests" :key="t.id">
-                  <summary>
-                    {{ t.device }} · {{ status[t.result] }} ·
-                    {{ format(t.tested_at) }}
-                    <span v-if="t.batch_id" class="badge badge-batch">
-                      Batch · {{ t.batch_id.slice(0, 8) }}
-                    </span>
-                  </summary>
-                  <p>
-                    {{ t.author }} · {{ t.watch_os }} {{ t.phone_os }}
-                    <span v-if="t.batch_id">· Batch {{ t.batch_id }}</span>
-                  </p>
-                  <p>{{ t.notes }}</p>
-                  <a :href="file(t.photo)" target="_blank">View Photo ↗</a>
-                </details>
-                <button
-                  v-if="r.next_trials"
-                  :disabled="paging"
-                  @click="older(r, 'trials')"
-                >
-                  Older trial submissions
-                </button>
-                <details v-for="t in r.trials" :key="t.id">
-                  <summary>
-                    Huawei Trial · {{ status[t.status] }} ·
-                    {{ format(t.created) }}
-                  </summary>
-                  <p>
-                    {{ t.author }} · {{ t.reference }} · {{ t.qualification }}
-                  </p>
-                  <p>Report sample · {{ t.report_sample }}</p>
-                  <a :href="file(t.evidence)" target="_blank">View Proof ↗</a>
-                </details>
-              </article>
-              <button
-                v-if="workspace.next_releases[platform]"
-                :disabled="paging"
-                @click="older()"
-              >
-                Older packages
-              </button>
-            </div>
-            <EntryForm
-              v-if="form"
-              v-bind="form"
-              :head="workspace.heads[platform]"
-              :platform="platform"
-              :project="project"
-              @close="form = undefined"
-              @saved="
-                form = undefined;
-                reload();
-              "
-            />
-          </section>
-        </template>
-      </template>
     </template>
   </main>
 </template>

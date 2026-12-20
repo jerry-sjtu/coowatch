@@ -341,3 +341,27 @@ export interface Thread {
   }[];
   next_comments: string | null;
 }
+
+export type EditorTab =
+  | "Design"
+  | "Multi-OS Preview"
+  | "Master Sync"
+  | "Versions & Collaboration"
+  | "Preflight & Sign-off";
+
+export type StudioTab = EditorTab | "Packages & Tests";
+
+export const STUDIO_TABS: readonly { id: StudioTab; label: string }[] = [
+  { id: "Design", label: "Design" },
+  { id: "Multi-OS Preview", label: "Multi-OS Preview" },
+  { id: "Master Sync", label: "Master Sync" },
+  { id: "Versions & Collaboration", label: "Versions & Collaboration" },
+  { id: "Preflight & Sign-off", label: "Preflight & Sign-off" },
+  { id: "Packages & Tests", label: "Packages & Tests" },
+];
+
+export interface EditorStatus {
+  headSeq: number | null;
+  label: string;
+  busy: boolean;
+}

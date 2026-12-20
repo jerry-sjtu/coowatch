@@ -31,6 +31,8 @@ import {
   type ComplicationSupportedType,
   type GarminDeviceInfo,
   type MasterSyncApplyResult,
+  type EditorTab,
+  type EditorStatus,
   clone,
   themes,
   layerName,
@@ -47,8 +49,14 @@ const props = defineProps<{
   project: Project;
   platform: Platform;
   release?: Release;
+  tab?: EditorTab;
 }>();
-const emit = defineEmits<{ packages: []; sync: [] }>();
+const emit = defineEmits<{
+  packages: [];
+  sync: [];
+  "update:tab": [tab: EditorTab];
+  status: [status: EditorStatus];
+}>();
 const {
   data,
   draft,
@@ -63,10 +71,20 @@ const {
   problem,
   localIssue,
 } = useDraft(props.user, props.project.id, props.platform);
-const tab = ref("Design"),
+const tab = ref<EditorTab>(props.tab ?? "Design"),
   error = ref(""),
   notice = ref(""),
   busy = ref(false);
+watch(
+  () => props.tab,
+  (next) => {
+    if (next && next !== tab.value) tab.value = next;
+  },
+);
+function setTab(next: EditorTab) {
+  tab.value = next;
+  emit("update:tab", next);
+}
 const owner = props.project.role === "owner",
   apple = props.platform === "apple",
   huawei = props.platform === "huawei",
@@ -107,6 +125,12 @@ const layer = computed(() =>
   draft.value?.cff.layers.find((l) => l.id === active.value),
 );
 const head = computed(() => data.value?.current ?? undefined);
+watch(
+  [() => head.value?.seq ?? null, label, busy],
+  ([headSeq, lbl, isBusy]) =>
+    emit("status", { headSeq, label: lbl, busy: isBusy }),
+  { immediate: true },
+);
 watch(
   () => head.value?.seq,
   (seq) => {
@@ -563,7 +587,7 @@ function restore(r: Version) {
     draft.value!.source = null;
     syncActive();
   });
-  tab.value = "Design";
+  setTab("Design");
 }
 function platformLabel(target?: string) {
   if (!target) return "Other";
@@ -678,7 +702,7 @@ function submit(asProposal: boolean) {
             data.value!.proposals.find((p) => p.id === result.id)?.revision,
         )!,
       );
-      tab.value = "Versions & Collaboration";
+      setTab("Versions & Collaboration");
     }
   });
 }
@@ -807,40 +831,15 @@ function diff(before?: Design, after?: Design) {
     changed.push("Layer order");
   return changed.join(", ") || "No differences";
 }
+function triggerRefresh() {
+  choices.value = {};
+  emit("sync");
+  return run(() => (data.value ? refresh() : refresh(true)));
+}
+defineExpose({ triggerRefresh });
 </script>
 <template>
   <section class="work">
-    <div class="row toolbar">
-      <nav>
-        <button
-          v-for="t in [
-            'Design',
-            'Multi-OS Preview',
-            'Master Sync',
-            'Versions & Collaboration',
-            'Preflight & Sign-off',
-          ]"
-          :key="t"
-          :aria-pressed="tab === t"
-          @click="tab = t"
-        >
-          {{ t }}</button><button @click="emit('packages')">Packages &amp; Tests</button>
-      </nav>
-      <div class="row">
-        <small
-          >{{ head ? "Mainline v" + head.seq : "No mainline yet" }} · {{ label }}</small
-        ><button
-          @click="
-            choices = {};
-            emit('sync');
-            run(() => (data ? refresh() : refresh(true)));
-          "
-          :disabled="busy"
-        >
-          Refresh
-        </button>
-      </div>
-    </div>
     <p role="alert" v-if="error || problem || localIssue">
       {{ error || problem || localIssue }}
       <button v-if="problem && !conflict" @click="save">Resync</button>
