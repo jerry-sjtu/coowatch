@@ -85,3 +85,16 @@ class MemberToken(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(db_index=True)
     revoked = models.BooleanField(default=False)
+
+
+class ApiKey(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="api_keys")
+    name = models.CharField(max_length=80)
+    key_prefix = models.CharField(max_length=24)
+    key_hash = models.CharField(max_length=64, unique=True)
+    scopes = models.CharField(max_length=200, default="read")
+    created = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked = models.BooleanField(default=False)

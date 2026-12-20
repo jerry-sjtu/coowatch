@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, defineAsyncComponent } from "vue";
+import {
+  computed,
+  nextTick,
+  ref,
+  onMounted,
+  onUnmounted,
+  defineAsyncComponent,
+} from "vue";
 import {
   api,
   exportRevisionUrl,
@@ -11,18 +18,69 @@ import {
 } from "./api";
 import Dial from "./Dial.vue";
 import EntryForm from "./EntryForm.vue";
+import Home from "./Home.vue";
+import type { DashboardSection } from "./dashboard/shared";
+
 const Desk = defineAsyncComponent(() => import("./Desk.vue"));
-const desk = ref(false);
 const Editor = defineAsyncComponent(() => import("./studio/Editor.vue"));
+const Dashboard = defineAsyncComponent(() => import("./Dashboard.vue"));
+
+type View = "home" | "login" | "dashboard" | "studio" | "desk";
+const DASHBOARD_SECTIONS: readonly DashboardSection[] = [
+  "overview",
+  "settings",
+  "activity",
+  "api-keys",
+  "members",
+  "invites",
+  "usage",
+  "billing",
+];
+
+function isDashboardSection(value: string): value is DashboardSection {
+  return (DASHBOARD_SECTIONS as readonly string[]).includes(value);
+}
+
+function parseHashRoute(
+  rawHash: string,
+): { view: View; section?: DashboardSection } | null {
+  if (!rawHash || rawHash === "#" || !rawHash.startsWith("#/")) return null;
+  const path = rawHash.slice(2).split("?")[0].replace(/\/+$/, "");
+  if (!path || path === "home") return { view: "home" };
+  if (path === "login") return { view: "login" };
+  if (path === "studio") return { view: "studio" };
+  if (path === "publishing") return { view: "desk" };
+  if (path === "dashboard" || path.startsWith("dashboard/")) {
+    const sub = path.slice("dashboard/".length);
+    return {
+      view: "dashboard",
+      section: isDashboardSection(sub) ? sub : "overview",
+    };
+  }
+  return null;
+}
+
+function buildHash(
+  targetView: View,
+  section: DashboardSection = "overview",
+): string {
+  if (targetView === "home") return "#/home";
+  if (targetView === "login") return "#/login";
+  if (targetView === "studio") return "#/studio";
+  if (targetView === "desk") return "#/publishing";
+  return section === "overview" ? "#/dashboard" : "#/dashboard/" + section;
+}
+
 const editing = ref(true);
 const seed = new URLSearchParams(location.hash.slice(1));
+const hadInviteSeed = seed.has("invite");
 const invite = ref(
   seed.get("invite") || sessionStorage.getItem("invite") || "",
 );
 const preview = seed.get("preview");
 const previewUrl = ref("");
 if (invite.value) sessionStorage.setItem("invite", invite.value);
-if (seed.has("invite")) history.replaceState(null, "", "/");
+if (hadInviteSeed) history.replaceState(null, "", "/");
 function clearInvite() {
   invite.value = "";
   sessionStorage.removeItem("invite");
@@ -91,10 +149,63 @@ const status: Record<string, string> = {
   rejected: "Rejected",
 };
 const auth = new URLSearchParams(location.search).get("auth") || "";
-const settings = ref(["reauth", "bind"].includes(auth));
+const initialRoute = parseHashRoute(location.hash);
+const view = ref<View>(
+  initialRoute?.view ?? (auth || hadInviteSeed ? "login" : "home"),
+);
+const dashboardSection = ref<DashboardSection>(
+  initialRoute?.section ?? "overview",
+);
 const notice = ref(messages[auth] || "");
 const inviteCode = ref("");
 const error = ref("");
+
+function navigate(
+  targetView: View,
+  section: DashboardSection = "overview",
+  replace = false,
+) {
+  if (targetView === "dashboard") {
+    dashboardSection.value = section;
+  }
+  view.value = targetView;
+  const nextHash = buildHash(targetView, section);
+  if (location.hash !== nextHash || (replace && location.search)) {
+    if (replace) {
+      history.replaceState(null, "", "/" + nextHash);
+    } else {
+      history.pushState(null, "", "/" + nextHash);
+    }
+  }
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function handleDashboardNavigate(section: DashboardSection) {
+  navigate("dashboard", section);
+}
+
+function goToFeatures() {
+  navigate("home");
+  nextTick(() => {
+    document.getElementById("features")?.scrollIntoView({ behavior: "smooth" });
+  });
+}
+
+function handleHashChange() {
+  const route = parseHashRoute(location.hash);
+  if (!route) {
+    view.value = session.value?.user ? "studio" : "home";
+    return;
+  }
+  if (session.value?.user && route.view === "login") {
+    navigate("studio", "overview", true);
+    return;
+  }
+  view.value = route.view;
+  if (route.view === "dashboard") {
+    dashboardSection.value = route.section ?? "overview";
+  }
+}
 const releases = computed(
   () =>
     workspace.value?.releases.filter((r) => r.platform === platform.value) ??
@@ -170,11 +281,24 @@ async function older(r?: Release, kind: "tests" | "trials" = "tests") {
     paging.value = false;
   }
 }
+async function refreshSession() {
+  try {
+    const next = await api<Session>("me");
+    session.value = next;
+    if (project.value) {
+      const updated = next.user?.projects.find((p) => p.id === project.value!.id);
+      if (updated) project.value = updated;
+    }
+  } catch (e) {
+    error.value = (e as Error).message;
+  }
+}
 async function init() {
   try {
-    if (auth) history.replaceState(null, "", "/");
+    const routeBeforeAuth = parseHashRoute(location.hash);
     session.value = await api<Session>("me");
     if (preview) {
+      if (auth) history.replaceState(null, "", "/");
       const response = await fetch("/api/v1/preview", {
         method: "POST",
         headers: { "X-CSRFToken": session.value.csrf },
@@ -186,13 +310,34 @@ async function init() {
       previewUrl.value = URL.createObjectURL(blob);
       return;
     }
-    project.value =
-      session.value.user?.projects.find(
-        (p) => p.id === sessionStorage.getItem("project"),
-      ) ?? session.value.user?.projects[0];
-    await reload();
-    if (!enabled.value && workspace.value?.enabled.length)
-      platform.value = workspace.value.enabled[0];
+    if (session.value.user) {
+      if (auth === "reauth" || auth === "bind") {
+        navigate("dashboard", "settings", true);
+      } else if (!routeBeforeAuth || routeBeforeAuth.view === "login") {
+        if (auth) history.replaceState(null, "", "/#/studio");
+        view.value = "studio";
+      } else if (auth) {
+        history.replaceState(
+          null,
+          "",
+          "/" + buildHash(routeBeforeAuth.view, routeBeforeAuth.section),
+        );
+      }
+      project.value =
+        session.value.user.projects.find(
+          (p) => p.id === sessionStorage.getItem("project"),
+        ) ?? session.value.user.projects[0];
+      await reload();
+      if (!enabled.value && workspace.value?.enabled.length)
+        platform.value = workspace.value.enabled[0];
+    } else if (auth) {
+      navigate("login", "overview", true);
+    } else if (!routeBeforeAuth) {
+      view.value = hadInviteSeed ? "login" : "home";
+      if (hadInviteSeed) {
+        history.replaceState(null, "", "/#/login");
+      }
+    }
   } catch (e) {
     error.value = (e as Error).message;
   }
@@ -205,8 +350,12 @@ async function signout() {
     error.value = (e as Error).message;
   }
 }
-onMounted(init);
+onMounted(() => {
+  window.addEventListener("hashchange", handleHashChange);
+  init();
+});
 onUnmounted(() => {
+  window.removeEventListener("hashchange", handleHashChange);
   if (previewUrl.value) {
     URL.revokeObjectURL(previewUrl.value);
     previewUrl.value = "";
@@ -216,7 +365,12 @@ onUnmounted(() => {
 
 <template>
   <header>
-    <div class="brand">
+    <a
+      class="brand"
+      href="#/home"
+      aria-label="Coowatch Home"
+      @click.prevent="navigate('home')"
+    >
       <svg viewBox="0 0 36 36" width="32" aria-hidden="true">
         <circle
           cx="18"
@@ -233,32 +387,89 @@ onUnmounted(() => {
           stroke-width="3.2"
           stroke-linejoin="round"
         /></svg
-      >Coowatch
-    </div>
-    <nav v-if="session?.user">
+      ><span>Coowatch</span>
+    </a>
+    <nav v-if="session?.user" class="top-nav" aria-label="Primary">
       <button
         class="plain"
-        @click="
-          settings = false;
-          desk = !desk;
-        "
+        :class="{ active: view === 'home' }"
+        :aria-current="view === 'home' ? 'page' : undefined"
+        @click="navigate('home')"
       >
-        {{ desk ? "Studio" : "Publishing & Payouts" }}
+        Home
       </button>
       <button
         class="plain"
-        @click="
-          desk = false;
-          settings = !settings;
+        :class="{
+          active: view === 'dashboard' && dashboardSection !== 'settings',
+        }"
+        :aria-current="
+          view === 'dashboard' && dashboardSection !== 'settings'
+            ? 'page'
+            : undefined
         "
+        @click="navigate('dashboard', 'overview')"
       >
-        {{
-          settings ? "Back to Studio" : session.user.name + " · Account"
-        }}</button><button @click="signout">Sign out</button>
+        Dashboard
+      </button>
+      <button
+        class="plain"
+        :class="{ active: view === 'studio' }"
+        :aria-current="view === 'studio' ? 'page' : undefined"
+        @click="navigate('studio')"
+      >
+        Studio
+      </button>
+      <button
+        class="plain"
+        :class="{ active: view === 'desk' }"
+        :aria-current="view === 'desk' ? 'page' : undefined"
+        @click="navigate('desk')"
+      >
+        Publishing &amp; Payouts
+      </button>
+      <span class="nav-sep" aria-hidden="true"></span>
+      <button
+        class="plain user-btn"
+        :class="{
+          active: view === 'dashboard' && dashboardSection === 'settings',
+        }"
+        :aria-current="
+          view === 'dashboard' && dashboardSection === 'settings'
+            ? 'page'
+            : undefined
+        "
+        @click="navigate('dashboard', 'settings')"
+      >
+        {{ session.user.name }}
+      </button>
+      <button class="signout-btn" @click="signout">Sign out</button>
     </nav>
-    <small v-else>Creator Pilot</small>
+    <nav v-else class="top-nav" aria-label="Primary">
+      <button
+        class="plain"
+        :class="{ active: view === 'home' }"
+        :aria-current="view === 'home' ? 'page' : undefined"
+        @click="navigate('home')"
+      >
+        Home
+      </button>
+      <button class="plain" @click="goToFeatures">Features</button>
+      <button
+        class="primary nav-cta"
+        :aria-current="view === 'login' ? 'page' : undefined"
+        @click="navigate('login')"
+      >
+        Sign in
+      </button>
+    </nav>
   </header>
-  <main :class="{ workspace: session?.user }">
+  <main
+    :class="{
+      workspace: Boolean(session?.user && (view === 'studio' || view === 'desk')),
+      'wide-shell': view === 'home' || view === 'dashboard',
+    }"
+  >
     <section v-if="preview" class="panel" style="text-align: center">
       <h2>Read-only Preview</h2>
       <img
@@ -290,13 +501,18 @@ onUnmounted(() => {
         {{ notice }} <button class="plain" @click="notice = ''">Close</button>
       </p>
       <p v-if="!session && !error">Opening studio…</p>
+      <Home
+        v-else-if="session && view === 'home'"
+        :signed-in="Boolean(session.user)"
+        :user-name="session.user?.name"
+        @login="navigate('login')"
+        @dashboard="navigate('dashboard', 'overview')"
+        @studio="navigate('studio')"
+      />
       <section v-else-if="session && !session.user" class="login">
         <div class="art">
           <div class="orbit"></div>
           <Dial round />
-          <div class="caption">
-            <strong>Tides</strong><span>TIDES &nbsp; / &nbsp; 01</span>
-          </div>
         </div>
         <div class="signin">
           <div class="eyebrow">CREATOR STUDIO</div>
@@ -399,55 +615,15 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
-      <Desk v-else-if="session?.user && desk" />
-      <section v-else-if="session?.user && settings" class="panel account">
-        <h2>Sign-in Identities</h2>
-        <label
-          >My Coowatch ID · Share with project owner for invites<input
-            :value="session.user.id"
-            readonly
-            @focus="($event.target as HTMLInputElement).select()"
-        /></label>
-        <p>Verify an existing identity before linking or unlinking. Unlinking requires signing in again.</p>
-        <div class="row" v-for="(name, p) in accounts" :key="p">
-          <strong>{{ name }}</strong>
-          <nav>
-            <form
-              v-for="action in session.user.identities.includes(p)
-                ? ['reauth', 'unbind']
-                : ['bind']"
-              :key="action"
-              :action="
-                '/auth/' + p + (action === 'unbind' ? '/unbind' : '/start')
-              "
-              method="post"
-            >
-              <input
-                type="hidden"
-                name="csrfmiddlewaretoken"
-                :value="session.csrf"
-              />
-              <input type="hidden" name="purpose" :value="action" />
-              <button
-                :disabled="
-                  action === 'unbind'
-                    ? session.user.identities.length === 1
-                    : !session.providers.includes(p)
-                "
-              >
-                {{
-                  action === "reauth"
-                    ? "Verify"
-                    : action === "bind"
-                      ? "Link"
-                      : "Unlink"
-                }}
-              </button>
-            </form>
-          </nav>
-        </div>
-        <a v-if="session.user.staff" href="/admin/">Admin Console</a>
-      </section>
+      <Dashboard
+        v-else-if="session?.user && view === 'dashboard'"
+        :session="session"
+        :section="dashboardSection"
+        @navigate="handleDashboardNavigate"
+        @studio="navigate('studio')"
+        @refresh-session="refreshSession"
+      />
+      <Desk v-else-if="session?.user && view === 'desk'" />
       <template v-else-if="session?.user">
         <section v-if="!project" class="panel">
           <p>Start from a theme template, or join a collaborator's project via an invite link.</p>

@@ -1,5 +1,6 @@
+from django.conf import settings
 from django.contrib.admin import AdminSite, ModelAdmin
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect
 from django.urls import include, path
 from django.views.decorators.http import require_GET
@@ -84,6 +85,7 @@ api = [
     path("mobile/", include("apps.catalog.mobile_urls")),
     path("mobile/", include("apps.billing.urls")),
     path("mobile/", include("apps.ai_push.urls")),
+    path("dashboard/", include("apps.accounts.dashboard_urls")),
     path("me", auth.me),
     path("logout", auth.signout),
     path("projects/<uuid:id>", releases.workspace),
@@ -101,7 +103,20 @@ api = [
     path("releases/<uuid:id>/tests", releases.record),
     path("releases/<uuid:id>/trials", releases.record, {"trial": True}),
 ]
+@require_GET
+def favicon(request):
+    icon_path = settings.DIST / "assets" / "favicon.svg"
+    if not icon_path.is_file():
+        raise Http404
+    response = HttpResponse(icon_path.read_bytes(), content_type="image/svg+xml")
+    response["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
 urlpatterns = [
+    path("favicon.svg", favicon),
+    path("favicon.ico", favicon),
+    path("static/favicon.svg", favicon),
     path("w/<slug:slug>", public.share),
     path("", TemplateView.as_view(template_name="index.html")),
     path("healthz", lambda request: JsonResponse({"ok": True})),
