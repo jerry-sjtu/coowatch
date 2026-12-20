@@ -22,7 +22,7 @@ from apps.catalog.publishing import authorized, document, operator
 from apps.studio.design import canonical, sha, uid
 from config.api import Conflict, validate
 
-from .models import Allocation, Batch, Posting, SourceLine
+from .models import Allocation, Batch, PlaySplit, Posting, SourceLine
 from .refunds import reverse
 
 HEADER = "source_id,external_id,region,sold_at,net_minor"
@@ -770,4 +770,57 @@ def statements(request):
                 "amount": a.amount,
             }
         )
-    return Response({"simulation": simulation, "groups": list(groups.values())})
+    play_groups = {}
+    if not simulation:
+        play_rows = (
+            PlaySplit.objects.filter(party=uid(request.user))
+            .select_related(
+                "entry__submission__snapshot",
+                "entry__original",
+                "submission__snapshot",
+            )
+            .order_by("-id")
+        )
+        for ps in play_rows:
+            entry = ps.entry
+            sub = ps.submission or entry.submission
+            snap = sub.snapshot if sub else None
+            d = document(snap) if snap else None
+            group = play_groups.setdefault(
+                ("Google Play", entry.period, entry.currency),
+                {
+                    "publisher": "Google Play",
+                    "period": entry.period,
+                    "currency": entry.currency,
+                    "total": 0,
+                    "lines": [],
+                },
+            )
+            group["total"] += ps.amount
+            group["lines"].append(
+                {
+                    "entry": uid(entry),
+                    "order_id": entry.order_id,
+                    "entry_type": entry.entry_type,
+                    "purchase_type": entry.purchase_type,
+                    "submission": uid(sub),
+                    "snapshot": uid(snap),
+                    "digest": snap.digest if snap else entry.snapshot_digest,
+                    "name": d["name"] if d else "",
+                    "version": d["version"] if d else "",
+                    "gross": entry.gross_minor,
+                    "store_fee": entry.store_fee_minor,
+                    "net": entry.net_minor,
+                    "fee": entry.platform_fee_minor,
+                    "original": uid(entry.original) if entry.original_id else None,
+                    "bps": ps.bps,
+                    "amount": ps.amount,
+                }
+            )
+    return Response(
+        {
+            "simulation": simulation,
+            "groups": list(groups.values()),
+            "play_groups": list(play_groups.values()),
+        }
+    )

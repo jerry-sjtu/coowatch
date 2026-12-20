@@ -21,7 +21,16 @@ from apps.studio.design import sha, uid
 from config.api import Conflict, validate, write_once
 
 from .conflicts import blocked_sales
-from .models import Allocation, Dispute, Interview, Posting, Settlement, SettlementEvent
+from .models import (
+    Allocation,
+    Dispute,
+    Interview,
+    PlayLedgerEntry,
+    PlaySplit,
+    Posting,
+    Settlement,
+    SettlementEvent,
+)
 from .views import reviewer
 
 
@@ -163,9 +172,78 @@ def operations(request):
                 in_refund_window=in_refund_window,
             )
         )
+    play_parties = [uid(user)]
+    if recipient(user, "platform"):
+        play_parties.append("platform")
+    play_qs = (
+        PlaySplit.objects.filter(party__in=play_parties, entry__original=None)
+        .annotate(delta=Sum("reversals__amount"))
+        .select_related(
+            "entry__submission__publisher__project",
+            "entry__submission__snapshot",
+            "submission__publisher__project",
+            "submission__snapshot",
+        )
+        .order_by("-id")
+    )
+    play_entries = []
+    for ps in play_qs:
+        entry = ps.entry
+        sub = ps.submission or entry.submission
+        project = sub.publisher.project if sub else None
+        terms = document(sub.snapshot) if sub else None
+        due = ps.amount + (ps.delta or 0)
+        play_entries.append(
+            dict(
+                id=uid(ps),
+                entry=uid(entry),
+                order_id=entry.order_id,
+                purchase_type=entry.purchase_type,
+                project=project.name if project else "Subscription Pool",
+                payer="Google Play",
+                period=entry.period,
+                currency=entry.currency,
+                party=ps.party,
+                name="Platform"
+                if ps.party == "platform"
+                else (
+                    next(
+                        (x["name"] for x in terms["authors"] if x["id"] == ps.party),
+                        "",
+                    )
+                    if terms
+                    else ""
+                ),
+                bps=ps.bps,
+                gross=entry.gross_minor,
+                store_fee=entry.store_fee_minor,
+                net=entry.net_minor,
+                due=due,
+                state="reversed" if due == 0 and ps.delta else "confirmed",
+                frozen=bool(project and project.pk in frozen),
+                submission=uid(sub),
+                snapshot=uid(sub.snapshot) if sub else None,
+            )
+        )
+    unsettled_pool = {}
+    if operator(user) or reviewer(user) or recipient(user, "platform"):
+        for row in (
+            PlayLedgerEntry.objects.filter(
+                entry_type="sale",
+                purchase_type="subscription",
+                pool_settled=False,
+                creator_pool_minor__gt=0,
+            )
+            .values("period", "currency")
+            .annotate(total=Sum("creator_pool_minor"))
+            .order_by("period", "currency")
+        ):
+            unsettled_pool[f"{row['period']}/{row['currency']}"] = row["total"]
     return Response(
         dict(
             entries=entries,
+            play_entries=play_entries,
+            play_summary={"unsettled_pool": unsettled_pool},
             review=reviewer(user),
             projects=[
                 dict(id=uid(p), name=p.name, frozen=p.pk in frozen) for p in projects

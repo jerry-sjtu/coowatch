@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import F, Max, Q
 from django.utils.timezone import now
 from rest_framework.exceptions import ValidationError
 
@@ -22,8 +23,9 @@ from apps.assets import storage
 from apps.assets.models import Asset
 from apps.releases.models import Release
 from apps.studio.design import forbidden_remix, sha, uid, validate_design
-from apps.studio.models import Task
+from apps.studio.models import Task, Variant
 
+from . import keys
 from .garmin import GarminCiqEmitter
 from .models import Build
 from .toolchain import MockCompilerToolchain
@@ -52,13 +54,45 @@ class ToolError(BuildError):
         self.lines = lines
 
 
-def _scrub(text, secrets_list):
+def _scrub(text, secrets_list=(), *, extra_secrets=None):
     if not text:
         return ""
-    cleaned = text
-    for sec in sorted({s for s in secrets_list if s}, key=len, reverse=True):
+    cleaned = str(text)
+    candidates = {s for s in (secrets_list or ()) if s}
+    resolved_extra = (
+        keys.all_configured_signing_secrets()
+        if extra_secrets is None
+        else extra_secrets
+    )
+    for sec in resolved_extra:
+        if len(sec) >= 4:
+            candidates.add(sec)
+    for sec in sorted(candidates, key=len, reverse=True):
         cleaned = cleaned.replace(sec, "***")
     return cleaned
+
+
+def _scrub_diagnostics(obj, secrets_list=(), *, extra_secrets=None):
+    if extra_secrets is None:
+        extra_secrets = keys.all_configured_signing_secrets()
+    if isinstance(obj, str):
+        return _scrub(obj, secrets_list, extra_secrets=extra_secrets)
+    if isinstance(obj, list):
+        return [
+            _scrub_diagnostics(item, secrets_list, extra_secrets=extra_secrets)
+            for item in obj
+        ]
+    if isinstance(obj, tuple):
+        return [
+            _scrub_diagnostics(item, secrets_list, extra_secrets=extra_secrets)
+            for item in obj
+        ]
+    if isinstance(obj, dict):
+        return {
+            k: _scrub_diagnostics(v, secrets_list, extra_secrets=extra_secrets)
+            for k, v in obj.items()
+        }
+    return obj
 
 
 def _extract_lines(stdout, stderr, secrets_list=()):
@@ -82,6 +116,7 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
         run_env["JAVA_HOME"] = os.environ["JAVA_HOME"]
     if env_extra:
         run_env.update(env_extra)
+
     def _fallback_or_missing():
         if getattr(settings, "COMPILER_TEST_DOUBLES", False):
             return MockCompilerToolchain()(
@@ -112,7 +147,11 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
     except subprocess.TimeoutExpired as exc:
         raise BuildError(
             "compiler_timeout",
-            {"error": "compiler_timeout", "tool": tool, "timeout": settings.COMPILER_TIMEOUT_SECONDS},
+            {
+                "error": "compiler_timeout",
+                "tool": tool,
+                "timeout": settings.COMPILER_TIMEOUT_SECONDS,
+            },
         ) from exc
 
     combined_output = (proc.stderr or "") + (proc.stdout or "")
@@ -138,9 +177,10 @@ def _run(argv, cwd, *, env_extra=None, secrets_list=()):
     return proc
 
 
-def _write_secret_file(path: Path, raw_bytes: bytes):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _write_secret_file(path: Path, raw_bytes: bytes, mode: int = 0o600):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
+        os.fchmod(fd, mode)
         handle = os.fdopen(fd, "wb")
     except Exception:
         os.close(fd)
@@ -151,72 +191,40 @@ def _write_secret_file(path: Path, raw_bytes: bytes):
 
 def _prepare_keystore(signing_mode, tmp_path: Path):
     ks_path = tmp_path / "signing.keystore"
-    if signing_mode == "platform_store":
-        b64 = settings.WEAROS_STORE_KEYSTORE_B64
-        ks_pass = settings.WEAROS_STORE_KEYSTORE_PASS
-        alias = settings.WEAROS_STORE_KEY_ALIAS
-        key_pass = settings.WEAROS_STORE_KEY_PASS or ks_pass
-        if not (b64 and ks_pass and alias):
-            raise BuildError(
-                "missing_platform_store_keystore",
-                {"error": "missing_platform_store_keystore"},
-            )
-    elif signing_mode == "platform_push":
-        b64 = settings.WEAROS_PUSH_WF_KEYSTORE_B64
-        ks_pass = settings.WEAROS_PUSH_WF_KEYSTORE_PASS
-        alias = settings.WEAROS_PUSH_WF_KEY_ALIAS
-        key_pass = settings.WEAROS_PUSH_WF_KEY_PASS or ks_pass
-        if not (b64 and ks_pass and alias):
-            raise BuildError(
-                "missing_platform_push_keystore",
-                {"error": "missing_platform_push_keystore"},
-            )
-    elif signing_mode == "debug":
-        b64 = settings.WEAROS_DEBUG_KEYSTORE_B64
-        if b64:
-            ks_pass = settings.WEAROS_DEBUG_KEYSTORE_PASS
-            alias = settings.WEAROS_DEBUG_KEY_ALIAS
-            key_pass = settings.WEAROS_DEBUG_KEY_PASS or ks_pass
-            if not (ks_pass and alias):
-                raise BuildError(
-                    "invalid_debug_keystore_config",
-                    {"error": "invalid_debug_keystore_config"},
-                )
-        else:
-            pwd = secrets.token_hex(16)
-            alias = "coowatchdebug"
-            _run(
-                [
-                    settings.ANDROID_KEYTOOL_BIN,
-                    "-genkeypair",
-                    "-keystore",
-                    str(ks_path),
-                    "-storetype",
-                    "PKCS12",
-                    "-alias",
-                    alias,
-                    "-keyalg",
-                    "RSA",
-                    "-keysize",
-                    "2048",
-                    "-validity",
-                    "30",
-                    "-dname",
-                    "CN=Coowatch Debug",
-                    "-storepass:env",
-                    "COOWATCH_KS_PASS",
-                    "-keypass:env",
-                    "COOWATCH_KEY_PASS",
-                ],
-                tmp_path,
-                env_extra={"COOWATCH_KS_PASS": pwd, "COOWATCH_KEY_PASS": pwd},
-                secrets_list=(pwd,),
-            )
-            if ks_path.exists():
-                os.chmod(ks_path, 0o600)
-            return ks_path, alias, pwd, pwd, ""
-    else:
-        raise BuildError("invalid_signing_mode", {"error": "invalid_signing_mode"})
+    b64, ks_pass, alias, key_pass = keys.resolve_wearos_signing_material(signing_mode)
+    if signing_mode == "debug" and not b64:
+        pwd = secrets.token_hex(16)
+        alias = "coowatchdebug"
+        _run(
+            [
+                settings.ANDROID_KEYTOOL_BIN,
+                "-genkeypair",
+                "-keystore",
+                str(ks_path),
+                "-storetype",
+                "PKCS12",
+                "-alias",
+                alias,
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "30",
+                "-dname",
+                "CN=Coowatch Debug",
+                "-storepass:env",
+                "COOWATCH_KS_PASS",
+                "-keypass:env",
+                "COOWATCH_KEY_PASS",
+            ],
+            tmp_path,
+            env_extra={"COOWATCH_KS_PASS": pwd, "COOWATCH_KEY_PASS": pwd},
+            secrets_list=(pwd,),
+        )
+        if ks_path.exists():
+            os.chmod(ks_path, 0o600)
+        return ks_path, alias, pwd, pwd, ""
 
     try:
         raw_ks = base64.b64decode(b64, validate=True)
@@ -224,34 +232,25 @@ def _prepare_keystore(signing_mode, tmp_path: Path):
         raise BuildError(
             "invalid_keystore_encoding", {"error": "invalid_keystore_encoding"}
         ) from exc
-    _write_secret_file(ks_path, raw_ks)
+    file_mode = 0o400 if signing_mode == "platform_push" else 0o600
+    _write_secret_file(ks_path, raw_ks, mode=file_mode)
     return ks_path, alias, ks_pass, key_pass, b64
 
 
 def _prepare_garmin_key(signing_mode, tmp_path: Path):
     key_path = tmp_path / "garmin_developer_key.der"
-    if signing_mode == "platform_store":
-        b64 = settings.GARMIN_DEVELOPER_KEY_DER_B64
-        if not b64:
-            raise BuildError(
-                "missing_garmin_developer_key",
-                {"error": "missing_garmin_developer_key"},
-            )
-    elif signing_mode == "debug":
-        b64 = settings.GARMIN_DEBUG_KEY_DER_B64
-        if not b64:
-            private_key = rsa.generate_private_key(
-                public_exponent=65537, key_size=4096
-            )
-            raw_key = private_key.private_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PrivateFormat.PKCS8,
-                encryption_algorithm=serialization.NoEncryption(),
-            )
-            _write_secret_file(key_path, raw_key)
-            return key_path, ""
-    else:
-        raise BuildError("invalid_signing_mode", {"error": "invalid_signing_mode"})
+    b64 = keys.resolve_garmin_signing_material(signing_mode)
+    if signing_mode == "debug" and not b64:
+        private_key = rsa.generate_private_key(
+            public_exponent=65537, key_size=4096
+        )
+        raw_key = private_key.private_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        _write_secret_file(key_path, raw_key, mode=0o600)
+        return key_path, ""
 
     try:
         raw_key = base64.b64decode(b64, validate=True)
@@ -260,7 +259,7 @@ def _prepare_garmin_key(signing_mode, tmp_path: Path):
             "invalid_garmin_key_encoding",
             {"error": "invalid_garmin_key_encoding"},
         ) from exc
-    _write_secret_file(key_path, raw_key)
+    _write_secret_file(key_path, raw_key, mode=0o600)
     return key_path, b64
 
 
@@ -321,35 +320,86 @@ def parse_validation_token(stdout, stderr):
     return ""
 
 
-def revalidate_build(build):
+def check_build_licenses(
+    variant,
+    revision,
+    signing_mode,
+    *,
+    target_region="GLOBAL",
+    check_region=True,
+):
     errors = []
-    if build.project.frozen:
-        errors.append("Project is frozen due to an open dispute")
     try:
-        assets = validate_design(build.variant, build.revision.cff)
+        assets = validate_design(variant, revision.cff)
     except ValidationError as exc:
         errors.append(str(exc.detail if hasattr(exc, "detail") else exc))
         return {}, errors
-    if forbidden_remix(build.revision):
+    if forbidden_remix(revision):
         errors.append("Contains unpermitted remixed asset")
+
+    effective_region = (target_region or "GLOBAL").strip() or "GLOBAL"
+    enforce_region = (
+        signing_mode in ("platform_store", "platform_push") or check_region
+    )
+
+    checked_entries = []
+    seen = set()
+    for layer_key, asset in assets.items():
+        marker = (layer_key, asset.pk)
+        if marker not in seen:
+            seen.add(marker)
+            checked_entries.append((layer_key, asset))
+    for ref in revision.reference_set.select_related("asset__license"):
+        marker = (ref.layer, ref.asset_id)
+        if marker not in seen:
+            seen.add(marker)
+            checked_entries.append((ref.layer, ref.asset))
+
     current_time = now()
-    for ref in build.revision.reference_set.select_related("asset__license"):
-        asset = ref.asset
+    for layer_name, asset in checked_entries:
         if asset.state != "ready":
-            errors.append(f"{ref.layer}: Asset unavailable")
+            errors.append(f"{layer_name}: Asset unavailable")
         elif not hasattr(asset, "license"):
-            errors.append(f"{ref.layer}: License not registered")
-        elif asset.license.expires and asset.license.expires <= current_time:
-            errors.append(f"{ref.layer}: License expired")
-        elif (
-            build.signing_mode in ("platform_store", "platform_push")
-            and not asset.license.commercial
-        ):
-            errors.append(f"{ref.layer}: Commercial use not permitted")
+            errors.append(f"{layer_name}: License not registered")
+        else:
+            lic = asset.license
+            if lic.expires and lic.expires <= current_time:
+                errors.append(f"{layer_name}: License expired")
+            if (
+                signing_mode in ("platform_store", "platform_push")
+                and not lic.commercial
+            ):
+                errors.append(f"{layer_name}: Commercial use not permitted")
+            if enforce_region and lic.region not in ("*", effective_region):
+                errors.append(
+                    f"{layer_name}: Region '{effective_region}' not permitted"
+                )
     return assets, errors
 
 
-def _fail_build(job, build, diagnostics, error_code):
+def revalidate_build(build, *, region=None):
+    errors = []
+    if build.project.frozen:
+        errors.append("Project is frozen due to an open dispute")
+    raw_target = getattr(build, "target_region", "")
+    effective_region = (region or raw_target or "GLOBAL").strip() or "GLOBAL"
+    assets, license_errors = check_build_licenses(
+        build.variant,
+        build.revision,
+        build.signing_mode,
+        target_region=effective_region,
+        check_region=(
+            build.signing_mode in ("platform_store", "platform_push")
+            or region is not None
+            or bool(raw_target)
+        ),
+    )
+    errors.extend(license_errors)
+    return assets, errors
+
+
+def _fail_build(job, build, diagnostics, error_code, secrets_list=()):
+    clean_diag = _scrub_diagnostics(diagnostics, secrets_list)
     with transaction.atomic():
         current = (
             Task.objects.select_for_update()
@@ -358,8 +408,8 @@ def _fail_build(job, build, diagnostics, error_code):
         )
         if not current:
             return "failed", {"error": "compile_lease_expired"}
-        build.diagnostics = diagnostics
-        build.compiler_version = settings.COMPILER_VERSION
+        build.diagnostics = clean_diag
+        build.compiler_version = build.compiler_version or settings.COMPILER_VERSION
         build.finished_at = now()
         build.save(update_fields=["diagnostics", "compiler_version", "finished_at"])
         current.state = "failed"
@@ -367,6 +417,323 @@ def _fail_build(job, build, diagnostics, error_code):
         current.lease = None
         current.save(update_fields=["state", "result", "lease"])
     return "failed", {"error": error_code}
+
+
+def _compile_wearos_artifact(build, assets):
+    package_name = build.package_name or sanitize_package_name(build.project)
+    build.package_name = package_name
+    diagnostics = {}
+    ks_path = None
+    secrets_list = ()
+    validation_token = ""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        work_dir = tmp_path / "out"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        project_dir = tmp_path / "wff"
+        project_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            diagnostics = WearOsWffEmitter().emit(
+                build, build.revision, assets, project_dir
+            )
+            ks_path, alias, ks_pass, key_pass, ks_b64 = _prepare_keystore(
+                build.signing_mode, tmp_path
+            )
+            secrets_list = tuple(
+                s for s in (ks_pass, key_pass, ks_b64, ks_b64.strip()) if s
+            )
+            sign_env = {
+                "COOWATCH_KS_PASS": ks_pass,
+                "COOWATCH_KEY_PASS": key_pass,
+            }
+
+            compiled_zip = work_dir / "compiled.zip"
+            manifest_path = project_dir / "AndroidManifest.xml"
+            _run(
+                [
+                    settings.ANDROID_AAPT2_BIN,
+                    "compile",
+                    "--dir",
+                    str(project_dir / "res"),
+                    "-o",
+                    str(compiled_zip),
+                ],
+                work_dir,
+                secrets_list=secrets_list,
+            )
+
+            if build.target_format == "wearos_wff_apk":
+                unaligned_apk = work_dir / "unaligned.apk"
+                aligned_apk = work_dir / "aligned.apk"
+                signed_apk = work_dir / "signed.apk"
+                _run(
+                    [
+                        settings.ANDROID_AAPT2_BIN,
+                        "link",
+                        "-o",
+                        str(unaligned_apk),
+                        "-I",
+                        settings.ANDROID_JAR_PATH,
+                        "--manifest",
+                        str(manifest_path),
+                        str(compiled_zip),
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                _run(
+                    [
+                        settings.ANDROID_ZIPALIGN_BIN,
+                        "-p",
+                        "4",
+                        str(unaligned_apk),
+                        str(aligned_apk),
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                _run(
+                    [
+                        settings.ANDROID_APKSIGNER_BIN,
+                        "sign",
+                        "--ks",
+                        str(ks_path),
+                        "--ks-key-alias",
+                        alias,
+                        "--ks-pass",
+                        "env:COOWATCH_KS_PASS",
+                        "--key-pass",
+                        "env:COOWATCH_KEY_PASS",
+                        "--out",
+                        str(signed_apk),
+                        str(aligned_apk),
+                    ],
+                    work_dir,
+                    env_extra=sign_env,
+                    secrets_list=secrets_list,
+                )
+                validation_apk = signed_apk
+                output_artifact = signed_apk
+            else:
+                base_apk = work_dir / "base.apk"
+                base_zip = work_dir / "base.zip"
+                unsigned_aab = work_dir / "unsigned.aab"
+                signed_aab = work_dir / "signed.aab"
+                _run(
+                    [
+                        settings.ANDROID_AAPT2_BIN,
+                        "link",
+                        "--proto-format",
+                        "-o",
+                        str(base_apk),
+                        "-I",
+                        settings.ANDROID_JAR_PATH,
+                        "--manifest",
+                        str(manifest_path),
+                        str(compiled_zip),
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                _package_bundle_module(base_apk, base_zip)
+                _run(
+                    [
+                        "java",
+                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                        "-jar",
+                        settings.ANDROID_BUNDLETOOL_JAR,
+                        "build-bundle",
+                        f"--modules={base_zip}",
+                        f"--output={unsigned_aab}",
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                shutil.copyfile(unsigned_aab, signed_aab)
+                _run(
+                    [
+                        settings.ANDROID_JARSIGNER_BIN,
+                        "-keystore",
+                        str(ks_path),
+                        "-storepass:env",
+                        "COOWATCH_KS_PASS",
+                        "-keypass:env",
+                        "COOWATCH_KEY_PASS",
+                        str(signed_aab),
+                        alias,
+                    ],
+                    work_dir,
+                    env_extra=sign_env,
+                    secrets_list=secrets_list,
+                )
+                comp_unaligned = work_dir / "companion-unaligned.apk"
+                comp_aligned = work_dir / "companion-aligned.apk"
+                comp_signed = work_dir / "companion-signed.apk"
+                _run(
+                    [
+                        settings.ANDROID_AAPT2_BIN,
+                        "link",
+                        "-o",
+                        str(comp_unaligned),
+                        "-I",
+                        settings.ANDROID_JAR_PATH,
+                        "--manifest",
+                        str(manifest_path),
+                        str(compiled_zip),
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                _run(
+                    [
+                        settings.ANDROID_ZIPALIGN_BIN,
+                        "-p",
+                        "4",
+                        str(comp_unaligned),
+                        str(comp_aligned),
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+                _run(
+                    [
+                        settings.ANDROID_APKSIGNER_BIN,
+                        "sign",
+                        "--ks",
+                        str(ks_path),
+                        "--ks-key-alias",
+                        alias,
+                        "--ks-pass",
+                        "env:COOWATCH_KS_PASS",
+                        "--key-pass",
+                        "env:COOWATCH_KEY_PASS",
+                        "--out",
+                        str(comp_signed),
+                        str(comp_aligned),
+                    ],
+                    work_dir,
+                    env_extra=sign_env,
+                    secrets_list=secrets_list,
+                )
+                validation_apk = comp_signed
+                output_artifact = signed_aab
+
+            try:
+                val_proc = _run(
+                    [
+                        "java",
+                        f"-Xmx{settings.COMPILER_JAVA_XMX}",
+                        "-jar",
+                        settings.ANDROID_VALIDATOR_PUSH_JAR,
+                        f"--apk_path={validation_apk}",
+                        f"--package_name={settings.WEAROS_HOST_PACKAGE}",
+                    ],
+                    work_dir,
+                    secrets_list=secrets_list,
+                )
+            except ToolError as exc:
+                diagnostics["error"] = "validator_failed"
+                diagnostics["validator_errors"] = exc.lines
+                raise BuildError(
+                    "validator_failed",
+                    _scrub_diagnostics(diagnostics, secrets_list),
+                ) from exc
+
+            validation_token = parse_validation_token(val_proc.stdout, val_proc.stderr)
+            if build.signing_mode == "platform_push" and not validation_token:
+                diagnostics["error"] = "missing_validation_token"
+                diagnostics["validator_errors"] = [
+                    "validator-push-cli succeeded without returning a validationToken"
+                ]
+                raise BuildError(
+                    "missing_validation_token",
+                    _scrub_diagnostics(diagnostics, secrets_list),
+                )
+            final_bytes = output_artifact.read_bytes()
+        except BuildError as exc:
+            merged_diag = _scrub_diagnostics(
+                {**diagnostics, **exc.diagnostics}, secrets_list
+            )
+            raise BuildError(exc.code, merged_diag) from exc
+        finally:
+            if ks_path is not None:
+                ks_path.unlink(missing_ok=True)
+
+    return package_name, _scrub_diagnostics(diagnostics, secrets_list), validation_token, final_bytes, secrets_list
+
+
+def compile_wearos_push_build(build: Build) -> Build:
+    if (
+        build.variant.platform != "wearos"
+        or build.target_format != "wearos_wff_apk"
+        or build.signing_mode != "platform_push"
+    ):
+        raise BuildError(
+            "invalid_build_configuration", {"error": "invalid_build_configuration"}
+        )
+
+    if build.pk is None:
+        build.save()
+
+    assets, license_errors = revalidate_build(build)
+    if license_errors:
+        diag = _scrub_diagnostics(
+            {"error": "license_validation_failed", "license_errors": license_errors}
+        )
+        build.diagnostics = diag
+        build.compiler_version = build.compiler_version or settings.COMPILER_VERSION
+        build.finished_at = now()
+        build.save(update_fields=["diagnostics", "compiler_version", "finished_at"])
+        raise BuildError("license_validation_failed", diag)
+
+    try:
+        package_name, diagnostics, validation_token, final_bytes, secrets_list = (
+            _compile_wearos_artifact(build, assets)
+        )
+    except BuildError as exc:
+        clean_diag = _scrub_diagnostics(exc.diagnostics)
+        build.diagnostics = clean_diag
+        build.compiler_version = build.compiler_version or settings.COMPILER_VERSION
+        build.finished_at = now()
+        build.save(update_fields=["diagnostics", "compiler_version", "finished_at"])
+        raise BuildError(exc.code, clean_diag) from exc
+
+    storage_key = f"private/builds/{build.public_id.hex}/{uuid.uuid4().hex}"
+    storage.put(storage_key, final_bytes)
+    cleanup_storage = True
+    try:
+        with transaction.atomic():
+            asset = Asset.objects.create(
+                project=build.project,
+                author=build.author,
+                kind="wearos",
+                state="ready",
+                size=len(final_bytes),
+                object_key=storage_key,
+                digest=sha(final_bytes),
+            )
+            build.package_name = package_name
+            build.artifact = asset
+            build.validation_token = validation_token
+            build.diagnostics = _scrub_diagnostics(diagnostics, secrets_list)
+            build.compiler_version = build.compiler_version or settings.COMPILER_VERSION
+            build.finished_at = now()
+            build.save(
+                update_fields=[
+                    "package_name",
+                    "artifact",
+                    "validation_token",
+                    "diagnostics",
+                    "compiler_version",
+                    "finished_at",
+                ]
+            )
+            cleanup_storage = False
+    finally:
+        if cleanup_storage:
+            storage.remove(storage_key)
+    return build
 
 
 def execute_build_task(job):
@@ -435,12 +802,13 @@ def execute_build_task(job):
     ks_path = None
     secrets_list = ()
     validation_token = ""
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        work_dir = tmp_path / "out"
-        work_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            if platform == "garmin":
+
+    if platform == "garmin":
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "out"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            try:
                 project_dir = tmp_path / "ciq"
                 project_dir.mkdir(parents=True, exist_ok=True)
                 diagnostics = GarminCiqEmitter().emit(
@@ -485,227 +853,25 @@ def execute_build_task(job):
                     ]
                 _run(argv, work_dir, secrets_list=secrets_list)
                 final_bytes = output_artifact.read_bytes()
-            else:
-                project_dir = tmp_path / "wff"
-                project_dir.mkdir(parents=True, exist_ok=True)
-                diagnostics = WearOsWffEmitter().emit(
-                    build, build.revision, assets, project_dir
+            except BuildError as exc:
+                merged_diag = {**diagnostics, **exc.diagnostics}
+                return _fail_build(
+                    job, build, merged_diag, exc.code, secrets_list=secrets_list
                 )
-                ks_path, alias, ks_pass, key_pass, ks_b64 = _prepare_keystore(
-                    build.signing_mode, tmp_path
-                )
-                secrets_list = tuple(
-                    s for s in (ks_pass, key_pass, ks_b64, ks_b64.strip()) if s
-                )
-                sign_env = {
-                    "COOWATCH_KS_PASS": ks_pass,
-                    "COOWATCH_KEY_PASS": key_pass,
-                }
-
-                compiled_zip = work_dir / "compiled.zip"
-                manifest_path = project_dir / "AndroidManifest.xml"
-                _run(
-                    [
-                        settings.ANDROID_AAPT2_BIN,
-                        "compile",
-                        "--dir",
-                        str(project_dir / "res"),
-                        "-o",
-                        str(compiled_zip),
-                    ],
-                    work_dir,
-                    secrets_list=secrets_list,
-                )
-
-                if build.target_format == "wearos_wff_apk":
-                    unaligned_apk = work_dir / "unaligned.apk"
-                    aligned_apk = work_dir / "aligned.apk"
-                    signed_apk = work_dir / "signed.apk"
-                    _run(
-                        [
-                            settings.ANDROID_AAPT2_BIN,
-                            "link",
-                            "-o",
-                            str(unaligned_apk),
-                            "-I",
-                            settings.ANDROID_JAR_PATH,
-                            "--manifest",
-                            str(manifest_path),
-                            str(compiled_zip),
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    _run(
-                        [
-                            settings.ANDROID_ZIPALIGN_BIN,
-                            "-p",
-                            "4",
-                            str(unaligned_apk),
-                            str(aligned_apk),
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    _run(
-                        [
-                            settings.ANDROID_APKSIGNER_BIN,
-                            "sign",
-                            "--ks",
-                            str(ks_path),
-                            "--ks-key-alias",
-                            alias,
-                            "--ks-pass",
-                            "env:COOWATCH_KS_PASS",
-                            "--key-pass",
-                            "env:COOWATCH_KEY_PASS",
-                            "--out",
-                            str(signed_apk),
-                            str(aligned_apk),
-                        ],
-                        work_dir,
-                        env_extra=sign_env,
-                        secrets_list=secrets_list,
-                    )
-                    validation_apk = signed_apk
-                    output_artifact = signed_apk
-                else:
-                    base_apk = work_dir / "base.apk"
-                    base_zip = work_dir / "base.zip"
-                    unsigned_aab = work_dir / "unsigned.aab"
-                    signed_aab = work_dir / "signed.aab"
-                    _run(
-                        [
-                            settings.ANDROID_AAPT2_BIN,
-                            "link",
-                            "--proto-format",
-                            "-o",
-                            str(base_apk),
-                            "-I",
-                            settings.ANDROID_JAR_PATH,
-                            "--manifest",
-                            str(manifest_path),
-                            str(compiled_zip),
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    _package_bundle_module(base_apk, base_zip)
-                    _run(
-                        [
-                            "java",
-                            f"-Xmx{settings.COMPILER_JAVA_XMX}",
-                            "-jar",
-                            settings.ANDROID_BUNDLETOOL_JAR,
-                            "build-bundle",
-                            f"--modules={base_zip}",
-                            f"--output={unsigned_aab}",
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    shutil.copyfile(unsigned_aab, signed_aab)
-                    _run(
-                        [
-                            settings.ANDROID_JARSIGNER_BIN,
-                            "-keystore",
-                            str(ks_path),
-                            "-storepass:env",
-                            "COOWATCH_KS_PASS",
-                            "-keypass:env",
-                            "COOWATCH_KEY_PASS",
-                            str(signed_aab),
-                            alias,
-                        ],
-                        work_dir,
-                        env_extra=sign_env,
-                        secrets_list=secrets_list,
-                    )
-                    comp_unaligned = work_dir / "companion-unaligned.apk"
-                    comp_aligned = work_dir / "companion-aligned.apk"
-                    comp_signed = work_dir / "companion-signed.apk"
-                    _run(
-                        [
-                            settings.ANDROID_AAPT2_BIN,
-                            "link",
-                            "-o",
-                            str(comp_unaligned),
-                            "-I",
-                            settings.ANDROID_JAR_PATH,
-                            "--manifest",
-                            str(manifest_path),
-                            str(compiled_zip),
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    _run(
-                        [
-                            settings.ANDROID_ZIPALIGN_BIN,
-                            "-p",
-                            "4",
-                            str(comp_unaligned),
-                            str(comp_aligned),
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                    _run(
-                        [
-                            settings.ANDROID_APKSIGNER_BIN,
-                            "sign",
-                            "--ks",
-                            str(ks_path),
-                            "--ks-key-alias",
-                            alias,
-                            "--ks-pass",
-                            "env:COOWATCH_KS_PASS",
-                            "--key-pass",
-                            "env:COOWATCH_KEY_PASS",
-                            "--out",
-                            str(comp_signed),
-                            str(comp_aligned),
-                        ],
-                        work_dir,
-                        env_extra=sign_env,
-                        secrets_list=secrets_list,
-                    )
-                    validation_apk = comp_signed
-                    output_artifact = signed_aab
-
-                try:
-                    val_proc = _run(
-                        [
-                            "java",
-                            f"-Xmx{settings.COMPILER_JAVA_XMX}",
-                            "-jar",
-                            settings.ANDROID_VALIDATOR_PUSH_JAR,
-                            f"--apk_path={validation_apk}",
-                            f"--package_name={settings.WEAROS_HOST_PACKAGE}",
-                        ],
-                        work_dir,
-                        secrets_list=secrets_list,
-                    )
-                except ToolError as exc:
-                    diagnostics["error"] = "validator_failed"
-                    diagnostics["validator_errors"] = exc.lines
-                    return _fail_build(job, build, diagnostics, "validator_failed")
-
-                validation_token = parse_validation_token(val_proc.stdout, val_proc.stderr)
-                if build.signing_mode == "platform_push" and not validation_token:
-                    diagnostics["error"] = "missing_validation_token"
-                    diagnostics["validator_errors"] = [
-                        "validator-push-cli succeeded without returning a validationToken"
-                    ]
-                    return _fail_build(job, build, diagnostics, "missing_validation_token")
-                final_bytes = output_artifact.read_bytes()
+            finally:
+                if ks_path is not None:
+                    ks_path.unlink(missing_ok=True)
+    else:
+        try:
+            package_name, diagnostics, validation_token, final_bytes, secrets_list = (
+                _compile_wearos_artifact(build, assets)
+            )
         except BuildError as exc:
-            merged_diag = {**diagnostics, **exc.diagnostics}
-            return _fail_build(job, build, merged_diag, exc.code)
-        finally:
-            if ks_path is not None:
-                ks_path.unlink(missing_ok=True)
+            return _fail_build(
+                job, build, exc.diagnostics, exc.code, secrets_list=secrets_list
+            )
 
+    clean_diag = _scrub_diagnostics(diagnostics, secrets_list)
     storage_key = f"private/builds/{build.public_id.hex}/{uuid.uuid4().hex}"
     storage.put(storage_key, final_bytes)
     cleanup_storage = True
@@ -750,13 +916,15 @@ def execute_build_task(job):
                             name=build.project.name,
                             version=build.version_name,
                             publisher="Coowatch",
-                            region="GLOBAL",
+                            region=build.target_region or "GLOBAL",
                         )
             except IntegrityError:
-                diagnostics["error"] = "release_conflict"
-                diagnostics["release_error"] = "Release version already exists"
-                build.diagnostics = diagnostics
-                build.compiler_version = settings.COMPILER_VERSION
+                clean_diag["error"] = "release_conflict"
+                clean_diag["release_error"] = "Release version already exists"
+                build.diagnostics = clean_diag
+                build.compiler_version = (
+                    build.compiler_version or settings.COMPILER_VERSION
+                )
                 build.finished_at = now()
                 build.save(
                     update_fields=["diagnostics", "compiler_version", "finished_at"]
@@ -771,8 +939,10 @@ def execute_build_task(job):
             build.artifact = asset
             build.release = release
             build.validation_token = validation_token
-            build.diagnostics = diagnostics
-            build.compiler_version = settings.COMPILER_VERSION
+            build.diagnostics = clean_diag
+            build.compiler_version = (
+                build.compiler_version or settings.COMPILER_VERSION
+            )
             build.finished_at = now()
             build.save(
                 update_fields=[
@@ -801,3 +971,266 @@ def execute_build_task(job):
             storage.remove(storage_key)
 
     return "done", result
+
+
+def enqueue_catalog_recompilation(
+    target_version=None,
+    project_id=None,
+    dry_run=False,
+    actor=None,
+):
+    from apps.catalog.models import Submission
+    from apps.catalog.publishing import eligible
+
+    resolved_version = (
+        str(target_version).strip()
+        if target_version is not None and str(target_version).strip()
+        else settings.COMPILER_VERSION
+    )
+
+    subs = (
+        Submission.objects.filter(
+            state="live",
+            end__isnull=True,
+            listing__live_id=F("pk"),
+            publisher__platform="wearos",
+        )
+        .select_related(
+            "listing__variant__project",
+            "snapshot__inspection__revision__variant__project",
+            "snapshot__inspection__release__artifact",
+            "publisher__project",
+            "publisher__user",
+        )
+        .order_by("id")
+    )
+    if project_id is not None:
+        proj_uuid = (
+            project_id
+            if isinstance(project_id, uuid.UUID)
+            else uuid.UUID(str(project_id))
+        )
+        subs = subs.filter(publisher__project__public_id=proj_uuid)
+
+    scanned = 0
+    up_to_date = 0
+    already_queued = 0
+    enqueued_items = []
+    skipped_items = []
+
+    for sub in subs:
+        scanned += 1
+        if not eligible(sub.snapshot, sub.publisher):
+            skipped_items.append(
+                {
+                    "submission_id": uid(sub),
+                    "reason": "ineligible",
+                }
+            )
+            continue
+
+        listing = sub.listing
+        variant = listing.variant
+        project = variant.project
+        revision = sub.snapshot.inspection.revision
+        region = (listing.region or "GLOBAL").strip() or "GLOBAL"
+
+        has_current = (
+            Build.objects.filter(
+                project=project,
+                variant=variant,
+                revision=revision,
+                target_format="wearos_wff_apk",
+                signing_mode="platform_push",
+                compiler_version=resolved_version,
+                artifact__state="ready",
+            )
+            .filter(
+                Q(task__isnull=True, finished_at__isnull=False) | Q(task__state="done")
+            )
+            .exclude(validation_token="")
+            .exists()
+        )
+        if has_current:
+            up_to_date += 1
+            continue
+
+        in_flight = Build.objects.filter(
+            project=project,
+            variant=variant,
+            revision=revision,
+            target_format="wearos_wff_apk",
+            signing_mode="platform_push",
+            compiler_version=resolved_version,
+            task__state__in=("queued", "running"),
+        ).exists()
+        if in_flight:
+            already_queued += 1
+            continue
+
+        _, license_errors = check_build_licenses(
+            variant,
+            revision,
+            "platform_push",
+            target_region=region,
+            check_region=True,
+        )
+        if license_errors:
+            skipped_items.append(
+                {
+                    "submission_id": uid(sub),
+                    "reason": "license_validation_failed",
+                    "errors": license_errors,
+                }
+            )
+            continue
+
+        existing_pkg = (
+            Build.objects.filter(
+                project=project,
+                variant=variant,
+                target_format="wearos_wff_apk",
+            )
+            .exclude(package_name="")
+            .order_by("-id")
+            .values_list("package_name", flat=True)
+            .first()
+        )
+        package_name = existing_pkg or sanitize_package_name(project)
+        max_vc = (
+            Build.objects.filter(project=project, variant=variant).aggregate(
+                m=Max("version_code")
+            )["m"]
+            or 0
+        )
+        version_code = max_vc + 1
+        version_name = sub.snapshot.inspection.release.version or f"1.0.{revision.seq}"
+        build_author = (
+            actor
+            if actor is not None and getattr(actor, "is_authenticated", True)
+            else sub.publisher.user
+        )
+
+        if dry_run:
+            enqueued_items.append(
+                {
+                    "build_id": None,
+                    "task_id": None,
+                    "submission_id": uid(sub),
+                    "project_id": uid(project),
+                    "revision_id": uid(revision),
+                    "target_region": region,
+                    "package_name": package_name,
+                    "version_name": version_name,
+                    "version_code": version_code,
+                    "compiler_version": resolved_version,
+                }
+            )
+            continue
+
+        with transaction.atomic():
+            # Lock the Variant row first so READ COMMITTED transactions cannot
+            # enqueue duplicate (revision, target_version) builds or collide on version_code.
+            Variant.objects.select_for_update().get(pk=variant.pk)
+            has_current_locked = (
+                Build.objects.filter(
+                    project=project,
+                    variant=variant,
+                    revision=revision,
+                    target_format="wearos_wff_apk",
+                    signing_mode="platform_push",
+                    compiler_version=resolved_version,
+                    artifact__state="ready",
+                )
+                .filter(
+                    Q(task__isnull=True, finished_at__isnull=False)
+                    | Q(task__state="done")
+                )
+                .exclude(validation_token="")
+                .exists()
+            )
+            if has_current_locked:
+                up_to_date += 1
+                continue
+
+            in_flight_locked = (
+                Build.objects.filter(
+                    project=project,
+                    variant=variant,
+                    revision=revision,
+                    target_format="wearos_wff_apk",
+                    signing_mode="platform_push",
+                    compiler_version=resolved_version,
+                    task__state__in=("queued", "running"),
+                ).exists()
+            )
+            if in_flight_locked:
+                already_queued += 1
+                continue
+
+            max_vc_locked = (
+                Build.objects.filter(project=project, variant=variant).aggregate(
+                    m=Max("version_code")
+                )["m"]
+                or 0
+            )
+            version_code = max_vc_locked + 1
+
+            task = Task.objects.create(
+                project=project,
+                author=build_author,
+                kind="compile",
+                payload={
+                    "revision": uid(revision),
+                    "target_format": "wearos_wff_apk",
+                    "signing_mode": "platform_push",
+                    "version_name": version_name,
+                    "version_code": version_code,
+                    "target_region": region,
+                    "compiler_version": resolved_version,
+                    "catalog_recompilation": True,
+                    "submission": uid(sub),
+                },
+            )
+            build = Build.objects.create(
+                project=project,
+                author=build_author,
+                variant=variant,
+                revision=revision,
+                task=task,
+                target_format="wearos_wff_apk",
+                signing_mode="platform_push",
+                target_devices=["wearos-round-450"],
+                target_region=region,
+                package_name=package_name,
+                version_name=version_name,
+                version_code=version_code,
+                register_release=False,
+                compiler_version=resolved_version,
+            )
+            enqueued_items.append(
+                {
+                    "build_id": uid(build),
+                    "task_id": uid(task),
+                    "submission_id": uid(sub),
+                    "project_id": uid(project),
+                    "revision_id": uid(revision),
+                    "target_region": region,
+                    "package_name": package_name,
+                    "version_name": version_name,
+                    "version_code": version_code,
+                    "compiler_version": resolved_version,
+                }
+            )
+
+    return {
+        "target_version": resolved_version,
+        "dry_run": dry_run,
+        "scanned": scanned,
+        "up_to_date": up_to_date,
+        "already_queued": already_queued,
+        "enqueued": len(enqueued_items),
+        "skipped": len(skipped_items),
+        "builds": enqueued_items,
+        "skipped_items": skipped_items,
+    }

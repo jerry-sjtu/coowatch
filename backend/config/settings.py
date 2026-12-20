@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import threading
 import traceback
 from pathlib import Path
 
@@ -40,6 +41,8 @@ INSTALLED_APPS = [
     "apps.catalog",
     "apps.finance",
     "apps.compiler",
+    "apps.billing",
+    "apps.ai_push",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -181,30 +184,179 @@ class StripQueryStringFilter(logging.Filter):
         return True
 
 
+class SecretRedactionFilter(logging.Filter):
+    _SIGNING_SECRET_SETTINGS = (
+        "WEAROS_DEBUG_KEYSTORE_B64",
+        "WEAROS_DEBUG_KEYSTORE_PASS",
+        "WEAROS_DEBUG_KEY_ALIAS",
+        "WEAROS_DEBUG_KEY_PASS",
+        "WEAROS_STORE_KEYSTORE_B64",
+        "WEAROS_STORE_KEYSTORE_PASS",
+        "WEAROS_STORE_KEY_ALIAS",
+        "WEAROS_STORE_KEY_PASS",
+        "WEAROS_PUSH_WF_KEYSTORE_B64",
+        "WEAROS_PUSH_WF_KEYSTORE_PASS",
+        "WEAROS_PUSH_WF_KEY_ALIAS",
+        "WEAROS_PUSH_WF_KEY_PASS",
+        "GARMIN_DEBUG_KEY_DER_B64",
+        "GARMIN_DEVELOPER_KEY_DER_B64",
+    )
+    _SECRET_SETTINGS = (
+        *_SIGNING_SECRET_SETTINGS,
+        "IMAGE_API_KEY",
+        "PUSH_DELIVERY_API_KEY",
+        "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64",
+        "GOOGLE_PLAY_RTDN_TOKEN",
+    )
+    _local = threading.local()
+    _cache_lock = threading.Lock()
+    _kms_cache = {}
+
+    @classmethod
+    def _read_setting_or_env(cls, django_settings, name):
+        val = getattr(django_settings, name, None)
+        if isinstance(val, str):
+            return val
+        if val is not None:
+            return str(val)
+        return os.environ.get(name, "")
+
+    @classmethod
+    def _ciphertext_settings(cls, django_settings):
+        items = []
+        for name in cls._SIGNING_SECRET_SETTINGS:
+            candidates = [f"{name}_KMS_CIPHERTEXT_B64"]
+            if name.endswith("_B64"):
+                candidates.append(f"{name[:-4]}_KMS_CIPHERTEXT_B64")
+            for cname in candidates:
+                cval = cls._read_setting_or_env(django_settings, cname)
+                if cval:
+                    items.append((cname, cval))
+        return tuple(items)
+
+    @classmethod
+    def _kms_resolved_secrets(cls, django_settings, ciphertext_items):
+        backend = (
+            cls._read_setting_or_env(django_settings, "SIGNING_SECRET_BACKEND") or "env"
+        ).strip().lower()
+        if backend != "kms":
+            return ()
+        provider = (
+            cls._read_setting_or_env(django_settings, "SIGNING_SECRET_PROVIDER") or ""
+        ).strip()
+        if getattr(cls._local, "resolving", False):
+            return ()
+        cache_key = (backend, provider, ciphertext_items)
+        with cls._cache_lock:
+            cached = cls._kms_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        cls._local.resolving = True
+        try:
+            from apps.compiler.keys import all_configured_signing_secrets
+
+            resolved = all_configured_signing_secrets()
+        except Exception:
+            resolved = ()
+        finally:
+            cls._local.resolving = False
+        with cls._cache_lock:
+            if len(cls._kms_cache) >= 32:
+                cls._kms_cache.clear()
+            cls._kms_cache[cache_key] = resolved
+        return resolved
+
+    @classmethod
+    def _secrets(cls):
+        from django.conf import settings as django_settings
+
+        if not django_settings.configured:
+            return ()
+        values = set()
+        for name in cls._SECRET_SETTINGS:
+            val = getattr(django_settings, name, "")
+            if isinstance(val, str) and len(val) >= 4:
+                values.add(val)
+                if len(val.strip()) >= 4:
+                    values.add(val.strip())
+        ciphertext_items = cls._ciphertext_settings(django_settings)
+        for _, cval in ciphertext_items:
+            if isinstance(cval, str) and len(cval) >= 4:
+                values.add(cval)
+                if len(cval.strip()) >= 4:
+                    values.add(cval.strip())
+        for kval in cls._kms_resolved_secrets(django_settings, ciphertext_items):
+            if isinstance(kval, str) and len(kval) >= 4:
+                values.add(kval)
+        return tuple(sorted(values, key=len, reverse=True))
+
+    @staticmethod
+    def _redact(value, secrets):
+        if not isinstance(value, str):
+            return value
+        for secret in secrets:
+            if secret in value:
+                value = value.replace(secret, "***")
+        return value
+
+    def filter(self, record):
+        secrets = self._secrets()
+        if not secrets:
+            return True
+        record.msg = self._redact(record.msg, secrets)
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._redact(arg, secrets) for arg in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {
+                k: self._redact(v, secrets) for k, v in record.args.items()
+            }
+        elif isinstance(record.args, str):
+            record.args = self._redact(record.args, secrets)
+        if record.exc_info and not record.exc_text:
+            record.exc_text = "".join(
+                traceback.format_exception(*record.exc_info)
+            ).rstrip()
+        if isinstance(record.exc_text, str):
+            record.exc_text = self._redact(record.exc_text, secrets)
+        return True
+
+
 # Strip OAuth callback query parameters while preserving 500 error tracebacks.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "filters": {
         "strip_query": {"()": StripQueryStringFilter},
+        "redact_secrets": {"()": SecretRedactionFilter},
     },
     "handlers": {
         "console": {
             "class": "logging.StreamHandler",
-            "filters": ["strip_query"],
+            "filters": ["strip_query", "redact_secrets"],
         },
     },
+    "root": {
+        "handlers": ["console"],
+        "level": "WARNING",
+        "filters": ["strip_query", "redact_secrets"],
+    },
     "loggers": {
+        "apps": {
+            "handlers": ["console"],
+            "level": "WARNING",
+            "filters": ["strip_query", "redact_secrets"],
+            "propagate": False,
+        },
         "django.server": {
             "handlers": ["console"],
             "level": "WARNING",
-            "filters": ["strip_query"],
+            "filters": ["strip_query", "redact_secrets"],
             "propagate": False,
         },
         "django.request": {
             "handlers": ["console"],
             "level": "ERROR",
-            "filters": ["strip_query"],
+            "filters": ["strip_query", "redact_secrets"],
             "propagate": False,
         },
     },
@@ -219,7 +371,7 @@ IMAGE_DAILY_LIMIT = int(env("IMAGE_DAILY_LIMIT", "20"))
 
 COMPILER_ENABLED = env("COMPILER_ENABLED", "0") == "1"
 COMPILER_TEST_DOUBLES = env("COMPILER_TEST_DOUBLES", "0") == "1"
-COMPILER_VERSION = env("COMPILER_VERSION", "wff-ciq-phase6-v1")
+COMPILER_VERSION = env("COMPILER_VERSION", "wff-ciq-phase8-v1")
 COMPILER_TIMEOUT_SECONDS = int(env("COMPILER_TIMEOUT_SECONDS", "90"))
 COMPILER_JAVA_XMX = env("COMPILER_JAVA_XMX", "1024m")
 ANDROID_AAPT2_BIN = env("ANDROID_AAPT2_BIN", "aapt2")
@@ -235,6 +387,9 @@ ANDROID_VALIDATOR_PUSH_JAR = env(
     "ANDROID_VALIDATOR_PUSH_JAR", "/opt/toolchain/validator-push-cli.jar"
 )
 ANDROID_MIN_SDK = int(env("ANDROID_MIN_SDK", "33"))
+ANDROID_PUSH_MIN_SDK = int(env("ANDROID_PUSH_MIN_SDK", "36"))
+SIGNING_SECRET_BACKEND = env("SIGNING_SECRET_BACKEND", "env")
+SIGNING_SECRET_PROVIDER = env("SIGNING_SECRET_PROVIDER", "")
 WEAROS_WFF_VERSION = env("WEAROS_WFF_VERSION", "2")
 WEAROS_PACKAGE_PREFIX = env("WEAROS_PACKAGE_PREFIX", "com.coowatch.watchface")
 WEAROS_HOST_PACKAGE = env("WEAROS_HOST_PACKAGE", "com.coowatch.push")
@@ -257,3 +412,41 @@ GARMIN_MONKEYBRAINS_JAR = env(
 )
 GARMIN_DEBUG_KEY_DER_B64 = env("GARMIN_DEBUG_KEY_DER_B64", "")
 GARMIN_DEVELOPER_KEY_DER_B64 = env("GARMIN_DEVELOPER_KEY_DER_B64", "")
+
+GOOGLE_PLAY_BILLING_BACKEND = env(
+    "GOOGLE_PLAY_BILLING_BACKEND",
+    "local" if (DEBUG or COMPILER_TEST_DOUBLES) else "google_play",
+)
+GOOGLE_PLAY_PACKAGE_NAME = env("GOOGLE_PLAY_PACKAGE_NAME", WEAROS_HOST_PACKAGE)
+GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64 = env("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64", "")
+GOOGLE_PLAY_SERVICE_FEE_BPS = int(env("GOOGLE_PLAY_SERVICE_FEE_BPS", "1500"))
+GOOGLE_PLAY_RTDN_TOKEN = env("GOOGLE_PLAY_RTDN_TOKEN", "")
+GOOGLE_PLAY_RTDN_AUDIENCE = env("GOOGLE_PLAY_RTDN_AUDIENCE", "")
+GOOGLE_PLAY_RTDN_SERVICE_ACCOUNT = env("GOOGLE_PLAY_RTDN_SERVICE_ACCOUNT", "")
+GOOGLE_PLAY_LOCAL_FIXTURES = env("GOOGLE_PLAY_LOCAL_FIXTURES", "")
+
+AI_PUSH_TARGET_LATENCY_MS = int(env("AI_PUSH_TARGET_LATENCY_MS", "10000"))
+AI_PUSH_DAILY_LIMIT = int(env("AI_PUSH_DAILY_LIMIT", "20"))
+AI_PUSH_REQUIRE_SUBSCRIPTION = env("AI_PUSH_REQUIRE_SUBSCRIPTION", "0") == "1"
+AI_PUSH_IMAGE_TIMEOUT_SECONDS = int(env("AI_PUSH_IMAGE_TIMEOUT_SECONDS", "4"))
+AI_PUSH_DISPATCH_TIMEOUT_SECONDS = int(env("AI_PUSH_DISPATCH_TIMEOUT_SECONDS", "2"))
+
+PUSH_DELIVERY_ENDPOINT = env("PUSH_DELIVERY_ENDPOINT", "")
+PUSH_DELIVERY_API_KEY = env("PUSH_DELIVERY_API_KEY", "")
+PUSH_DELIVERY_BACKEND = env(
+    "PUSH_DELIVERY_BACKEND",
+    "local" if (DEBUG or COMPILER_TEST_DOUBLES or not PUSH_DELIVERY_ENDPOINT) else "webhook",
+)
+
+MOBILE_AUTH_TEST_DOUBLES = env("MOBILE_AUTH_TEST_DOUBLES", "0") == "1"
+MOBILE_GOOGLE_CLIENT_IDS = [
+    c.strip()
+    for c in env("MOBILE_GOOGLE_CLIENT_IDS", env("GOOGLE_CLIENT_ID", "")).split(",")
+    if c.strip()
+]
+MOBILE_AUTH_BACKEND = env(
+    "MOBILE_AUTH_BACKEND",
+    "local"
+    if (MOBILE_AUTH_TEST_DOUBLES or (DEBUG and not MOBILE_GOOGLE_CLIENT_IDS))
+    else "google",
+)

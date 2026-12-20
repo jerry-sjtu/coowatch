@@ -31,9 +31,19 @@ class Listing(Entry):
         "Submission", null=True, on_delete=m.PROTECT, related_name="+"
     )
     generation = m.PositiveIntegerField(default=0)
+    category = m.CharField(max_length=32, default="digital", db_index=True)
+    tags = m.JSONField(default=list)
+    description = m.CharField(max_length=500, blank=True)
+    featured = m.BooleanField(default=False, db_index=True)
+    play_product_id = m.CharField(max_length=128, null=True, blank=True, unique=True)
 
     class Meta:
         unique_together = (("variant", "region"),)
+
+    def save(self, *args, **kwargs):
+        if self.play_product_id == "":
+            self.play_product_id = None
+        super().save(*args, **kwargs)
 
 
 class Submission(Entry):

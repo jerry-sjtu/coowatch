@@ -10,7 +10,14 @@ from django.core.serializers.json import DjangoJSONEncoder
 from apps.assets.models import Asset
 from apps.catalog.models import Listing, Submission
 from apps.catalog.publishing import document
-from apps.finance.models import Batch, Dispute, Posting, Settlement, SettlementEvent
+from apps.finance.models import (
+    Batch,
+    Dispute,
+    PlayLedgerEntry,
+    Posting,
+    Settlement,
+    SettlementEvent,
+)
 from apps.finance.views import digest, distribute, key
 from apps.studio.design import canonical, sha, uid
 from apps.studio.models import Snapshot
@@ -211,6 +218,115 @@ class Command(BaseCommand):
                 case.resolution,
                 case.closed,
             )
+        for entry in PlayLedgerEntry.objects.order_by("public_id"):
+            splits = list(
+                entry.splits.select_related("original", "submission__snapshot").order_by(
+                    "public_id"
+                )
+            )
+            valid = (
+                entry.entry_type in ("sale", "refund")
+                and entry.purchase_type in ("subscription", "one_time")
+                and entry.gross_minor - entry.store_fee_minor == entry.net_minor
+            )
+            if entry.entry_type == "refund":
+                valid = (
+                    valid
+                    and entry.original_id is not None
+                    and entry.original.order_id == entry.order_id
+                    and entry.original.entry_type == "sale"
+                    and entry.net_minor == -entry.original.net_minor
+                    and entry.gross_minor == -entry.original.gross_minor
+                    and entry.store_fee_minor == -entry.original.store_fee_minor
+                    and entry.currency == entry.original.currency
+                )
+                if splits:
+                    valid = (
+                        valid
+                        and sum(s.amount for s in splits) == entry.net_minor
+                        and all(
+                            s.amount <= 0
+                            and s.original_id is not None
+                            and s.original.entry_id == entry.original_id
+                            and s.original.party == s.party
+                            and s.original.split_key == s.split_key
+                            and s.amount == -s.original.amount
+                            for s in splits
+                        )
+                    )
+                else:
+                    valid = valid and not entry.original.splits.exists()
+            else:
+                valid = (
+                    valid
+                    and entry.original_id is None
+                    and entry.gross_minor >= 0
+                    and entry.store_fee_minor >= 0
+                    and entry.net_minor >= 0
+                )
+                if entry.submission_id is not None:
+                    snap = entry.submission.snapshot
+                    amounts = {s.party: s.amount for s in splits}
+                    valid = (
+                        valid
+                        and sha(bytes(snap.document)) == snap.digest == entry.snapshot_digest
+                        and sum(amounts.values()) == entry.net_minor
+                        and amounts == distribute(entry.net_minor, document(snap))
+                        and entry.platform_fee_minor == amounts.get("platform", 0)
+                        and all(s.submission_id == entry.submission_id for s in splits)
+                    )
+                else:
+                    valid = valid and entry.purchase_type == "subscription"
+                    if entry.pool_settled:
+                        valid = valid and (
+                            (entry.reversals.exists() and not splits)
+                            or (
+                                sum(s.amount for s in splits) == entry.net_minor
+                                and entry.platform_fee_minor
+                                == sum(s.amount for s in splits if s.party == "platform")
+                            )
+                        )
+                    else:
+                        valid = (
+                            valid
+                            and entry.creator_pool_minor == entry.net_minor
+                            and not splits
+                        )
+                valid = valid and all(
+                    s.amount + sum(s.reversals.values_list("amount", flat=True)) >= 0
+                    for s in splits
+                )
+            check(
+                entry,
+                valid,
+                entry.order_id,
+                entry.entry_type,
+                entry.purchase_type,
+                uid(entry.submission),
+                entry.period,
+                entry.currency,
+                entry.gross_minor,
+                entry.store_fee_minor,
+                entry.net_minor,
+                entry.platform_fee_minor,
+                entry.creator_pool_minor,
+                entry.pool_settled,
+                entry.snapshot_digest,
+                uid(entry.original),
+                [
+                    (
+                        uid(s),
+                        uid(s.submission),
+                        s.party,
+                        s.split_key,
+                        s.bps,
+                        s.amount,
+                        uid(s.original),
+                    )
+                    for s in splits
+                ],
+            )
+            totals["play/" + entry.currency] += entry.net_minor
         result = manifest.hexdigest()
         if options["expect"] and options["expect"] != result:
             raise CommandError("Restore digest does not match backup")

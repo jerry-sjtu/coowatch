@@ -2,7 +2,7 @@ import json
 import uuid
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
@@ -321,6 +321,87 @@ def withdraw(request, id):
     listing.save()
     audit(request, "release.withdraw", uid(sub))
     return Response({"state": sub.state})
+
+
+class Metadata(s.Serializer):
+    category = s.CharField(
+        max_length=32, required=False, allow_blank=False, trim_whitespace=True
+    )
+    tags = s.ListField(
+        child=s.CharField(max_length=32, allow_blank=False, trim_whitespace=True),
+        max_length=20,
+        required=False,
+    )
+    description = s.CharField(max_length=500, required=False, allow_blank=True)
+    featured = s.BooleanField(required=False)
+    play_product_id = s.CharField(
+        max_length=128, required=False, allow_blank=True, allow_null=True
+    )
+
+
+@api_view(["POST"])
+@transaction.atomic
+def metadata(request, id):
+    listing_ref = get_object_or_404(
+        Listing.objects.select_related("variant__project"),
+        public_id=id,
+    )
+    is_op = operator(request.user)
+    is_owner = Member.objects.filter(
+        project=listing_ref.variant.project, user=request.user, role="owner"
+    ).exists()
+    if not is_op and not is_owner:
+        raise PermissionDenied()
+    if not is_op and isinstance(request.data, dict) and (
+        "featured" in request.data or "play_product_id" in request.data
+    ):
+        raise PermissionDenied("Only staff operators may set featured or play_product_id")
+    data = validate(Metadata, request)
+    if not is_op and ("featured" in data or "play_product_id" in data):
+        raise PermissionDenied("Only staff operators may set featured or play_product_id")
+    listing = Listing.objects.select_for_update().get(pk=listing_ref.pk)
+    if "category" in data:
+        listing.category = data["category"]
+    if "tags" in data:
+        listing.tags = list(dict.fromkeys(data["tags"]))
+    if "description" in data:
+        listing.description = data["description"]
+    if "featured" in data:
+        listing.featured = data["featured"]
+    if "play_product_id" in data:
+        raw_pid = data["play_product_id"]
+        pid = raw_pid.strip() if isinstance(raw_pid, str) else ""
+        pid = pid or None
+        if (
+            pid is not None
+            and Listing.objects.filter(play_product_id=pid)
+            .exclude(pk=listing.pk)
+            .exists()
+        ):
+            raise Conflict(
+                "play_product_id is already assigned to another listing",
+                code="play_product_id_conflict",
+            )
+        listing.play_product_id = pid
+    try:
+        listing.save()
+    except IntegrityError as exc:
+        raise Conflict(
+            "play_product_id is already assigned to another listing",
+            code="play_product_id_conflict",
+        ) from exc
+    audit(request, "listing.metadata", uid(listing))
+    return Response(
+        {
+            "id": uid(listing),
+            "region": listing.region,
+            "category": listing.category,
+            "tags": list(listing.tags or []),
+            "description": listing.description,
+            "featured": listing.featured,
+            "play_product_id": listing.play_product_id,
+        }
+    )
 
 
 @api_view(["GET"])
