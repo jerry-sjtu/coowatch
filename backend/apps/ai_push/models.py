@@ -74,4 +74,8 @@ class AiPushJob(Record):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = (models.Index(fields=["author", "created"]),)
+        indexes = (
+            models.Index(
+                fields=["author", "created"], name="ai_push_aip_author__a84b7a_idx"
+            ),
+        )

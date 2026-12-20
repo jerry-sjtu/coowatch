@@ -138,7 +138,7 @@ class Pilot(TestCase):
         self.grant.enabled = False
         self.grant.save()
         self.assertIsNone(self.client.get("/api/v1/me").json()["user"])
-        self.assertEqual(self.auth().url, "/?auth=invite")
+        self.assertEqual(self.auth().url, "/?auth=denied")
 
     def test_csrf_and_no_password_routes(self):
         c = Client(enforce_csrf_checks=True)

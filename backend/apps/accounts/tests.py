@@ -12,8 +12,15 @@ from django.utils.timezone import now
 
 from config.settings import StripQueryStringFilter
 
+from io import StringIO
+
+from django.core.management import call_command
+
+from apps.projects.models import Member
+
 from . import providers
-from .models import Admission, User
+from .models import Admission, Audit, Authorization, InviteCode, User
+from .views import digest, normalize_invite_code
 
 
 class ProviderTests(SimpleTestCase):
@@ -249,3 +256,205 @@ class DemoLoginTests(TestCase):
         self.assertTrue(reviewer.has_perm("finance.review_batch"))
         self.assertTrue(reviewer.has_perm("finance.confirm_platform"))
         self.assertEqual(settings.SECURE_REFERRER_POLICY, "same-origin")
+
+
+@override_settings(
+    SECURE_SSL_REDIRECT=False,
+    OAUTH={p: {"id": "test", "secret": "test"} for p in ("github", "google", "apple")},
+)
+class InviteCodeRegistrationTests(TestCase):
+    def _create_invite(self, raw="ABCD-1234-EFGH", **kwargs):
+        return InviteCode.objects.create(
+            code_digest=digest(normalize_invite_code(raw)),
+            code_prefix=f"{raw[:4]}…",
+            **kwargs,
+        )
+
+    def _start_and_callback(self, provider, uid, invite_code=""):
+        data = {"purpose": "login"}
+        if invite_code:
+            data["invite_code"] = invite_code
+        start = self.client.post(f"/auth/{provider}/start", data)
+        if start.status_code == 302 and start.url.startswith("/?auth="):
+            return start
+        self.assertEqual(start.status_code, 302)
+        state = parse_qs(urlsplit(start.url).query)["state"][0]
+        with patch("apps.accounts.providers.exchange", return_value=uid):
+            return self.client.get(
+                f"/auth/{provider}/callback", {"state": state, "code": "test-code"}
+            )
+
+    def test_google_and_github_register_with_invite_code(self):
+        inv_google = self._create_invite(
+            "GOOG-1111-2222", default_name="G User", initial_role="creator"
+        )
+        res = self._start_and_callback("google", "g-uid-1", "  goog-1111-2222 ")
+        self.assertEqual(res.url, "/")
+        inv_google.refresh_from_db()
+        self.assertEqual(inv_google.used_count, 1)
+        me = self.client.get("/api/v1/me").json()["user"]
+        self.assertEqual(me["name"], "G User")
+        self.assertEqual(me["identities"], ["google"])
+        self.assertEqual(len(me["projects"]), 1)
+        self.assertTrue(
+            Admission.objects.filter(provider="google", uid="g-uid-1", enabled=True).exists()
+        )
+        self.assertTrue(Member.objects.filter(role="creator").exists())
+        audit_row = Audit.objects.filter(action="auth.register").first()
+        self.assertIsNotNone(audit_row)
+        self.assertEqual(audit_row.target, "google:GOOG…")
+        self.assertNotIn("1111", audit_row.target)
+
+        self.client.logout()
+        inv_github = self._create_invite("GITH-3333-4444", default_name="GH User")
+        res = self._start_and_callback("github", "987654", "GITH-3333-4444")
+        self.assertEqual(res.url, "/")
+        inv_github.refresh_from_db()
+        self.assertEqual(inv_github.used_count, 1)
+        me = self.client.get("/api/v1/me").json()["user"]
+        self.assertEqual(me["name"], "GH User")
+        self.assertEqual(me["identities"], ["github"])
+        self.assertEqual(me["projects"], [])
+
+    def test_unregistered_without_invite_redirects_to_invite_notice(self):
+        res = self._start_and_callback("google", "new-uid")
+        self.assertEqual(res.url, "/?auth=invite")
+        self.assertFalse(User.objects.exists())
+
+    def test_single_use_multi_use_expired_revoked_and_invalid_codes(self):
+        self._create_invite("ONCE-0000-1111", max_uses=1)
+        self.assertEqual(
+            self._start_and_callback("google", "u1", "ONCE-0000-1111").url, "/"
+        )
+        self.client.logout()
+        self.assertEqual(
+            self._start_and_callback("github", "222", "ONCE-0000-1111").url,
+            "/?auth=invite_invalid",
+        )
+
+        self._create_invite("TWIC-0000-2222", max_uses=2)
+        self.assertEqual(
+            self._start_and_callback("google", "u2", "TWIC-0000-2222").url, "/"
+        )
+        self.client.logout()
+        self.assertEqual(
+            self._start_and_callback("github", "333", "TWIC-0000-2222").url, "/"
+        )
+        self.client.logout()
+        self.assertEqual(
+            self._start_and_callback("google", "u4", "TWIC-0000-2222").url,
+            "/?auth=invite_invalid",
+        )
+
+        self._create_invite(
+            "EXPD-0000-3333", expires_at=now() - timedelta(minutes=1)
+        )
+        self.assertEqual(
+            self._start_and_callback("google", "u5", "EXPD-0000-3333").url,
+            "/?auth=invite_invalid",
+        )
+
+        self._create_invite("REVK-0000-4444", enabled=False)
+        self.assertEqual(
+            self._start_and_callback("google", "u6", "REVK-0000-4444").url,
+            "/?auth=invite_invalid",
+        )
+
+        self.assertEqual(
+            self._start_and_callback("google", "u7", "DOES-NOT-EXIST").url,
+            "/?auth=invite_invalid",
+        )
+
+    def test_apple_registration_rejected_even_with_valid_code(self):
+        inv = self._create_invite("APPL-1234-5678")
+        res = self._start_and_callback("apple", "apple-sub-1", "APPL-1234-5678")
+        self.assertEqual(res.url, "/?auth=invite_provider")
+        inv.refresh_from_db()
+        self.assertEqual(inv.used_count, 0)
+
+        # Even if an Authorization row existed for apple with the invite digest, callback rejects it.
+        entry = Authorization.objects.create(
+            digest=digest("apple-state"),
+            browser=digest("browser"),
+            provider="apple",
+            nonce="nonce",
+            purpose="login",
+            invite_code_digest=inv.code_digest,
+            verified_uid="apple-sub-1",
+            expires=now() + timedelta(minutes=5),
+        )
+        session = self.client.session
+        session["oauth_browser"] = "browser"
+        session.save()
+        res = self.client.get("/auth/apple/finish", {"state": "apple-state"})
+        self.assertEqual(res.url, "/?auth=invite_provider")
+        self.assertFalse(User.objects.exists())
+        self.assertFalse(Authorization.objects.filter(pk=entry.pk).exists())
+        inv.refresh_from_db()
+        self.assertEqual(inv.used_count, 0)
+
+    def test_existing_user_does_not_consume_invite_and_revoked_cannot_bypass(self):
+        inv = self._create_invite("KEEP-1111-2222")
+        Admission.objects.create(
+            provider="google", uid="existing-uid", display_name="Old", enabled=True
+        )
+        self.assertEqual(
+            self._start_and_callback("google", "existing-uid", "KEEP-1111-2222").url, "/"
+        )
+        inv.refresh_from_db()
+        self.assertEqual(inv.used_count, 0)
+        self.client.logout()
+
+        # Revoked admission cannot re-register using a valid invite code
+        Admission.objects.filter(provider="google", uid="existing-uid").update(
+            enabled=False
+        )
+        self.assertEqual(
+            self._start_and_callback("google", "existing-uid", "KEEP-1111-2222").url,
+            "/?auth=denied",
+        )
+        inv.refresh_from_db()
+        self.assertEqual(inv.used_count, 0)
+
+    def test_invite_code_exhausted_between_start_and_callback(self):
+        inv = self._create_invite("RACE-1111-2222", max_uses=1)
+        start = self.client.post(
+            "/auth/google/start", {"purpose": "login", "invite_code": "RACE-1111-2222"}
+        )
+        state = parse_qs(urlsplit(start.url).query)["state"][0]
+        # Simulate another signup consuming the last use before callback arrives
+        inv.used_count = 1
+        inv.save(update_fields=["used_count"])
+        with patch("apps.accounts.providers.exchange", return_value="late-uid"):
+            res = self.client.get(
+                "/auth/google/callback", {"state": state, "code": "test-code"}
+            )
+        self.assertEqual(res.url, "/?auth=invite_invalid")
+        self.assertFalse(User.objects.exists())
+
+    def test_invite_management_command(self):
+        out = StringIO()
+        call_command(
+            "invite",
+            "--code",
+            "PILOT-2026-VIP",
+            "--max-uses",
+            "3",
+            "--days",
+            "7",
+            "--note",
+            "batch-1",
+            stdout=out,
+        )
+        self.assertIn("PILOT-2026-VIP", out.getvalue())
+
+        out_list = StringIO()
+        call_command("invite", "--list", stdout=out_list)
+        self.assertIn("PILO…", out_list.getvalue())
+        self.assertIn("[enabled] 0/3", out_list.getvalue())
+        self.assertIn("batch-1", out_list.getvalue())
+
+        out_revoke = StringIO()
+        call_command("invite", "--revoke", "pilot-2026-vip", stdout=out_revoke)
+        self.assertIn("revoked", out_revoke.getvalue())
+        self.assertFalse(InviteCode.objects.get().enabled)

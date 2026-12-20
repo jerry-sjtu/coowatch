@@ -14,7 +14,7 @@ const lines = Array.from({ length: 78 }, (_, i) => {
 });
 </script>
 <template>
-  <div class="case" :class="{ round }" aria-label="Tides watch face preview">
+  <div class="case" :class="{ round }" aria-label="Watch face preview">
     <div class="glass">
       <svg
         viewBox="0 0 300 300"

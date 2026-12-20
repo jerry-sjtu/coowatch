@@ -28,8 +28,9 @@ header,
   justify-content: space-between;
 }
 header {
-  padding: 0 5%;
-  height: 78px;
+  padding: 12px 5%;
+  min-height: 74px;
+  gap: 16px;
   border-bottom: 1px solid #dfe5ee;
   background: #fff;
 }
@@ -38,15 +39,59 @@ header {
   letter-spacing: -1.2px;
   font-weight: 720;
   gap: 8px;
+  color: #14273c;
+  text-decoration: none;
+  flex-shrink: 0;
 }
 .brand svg,
 .eyebrow,
 a {
   color: #175bd7;
 }
+.top-nav {
+  gap: 6px;
+  justify-content: flex-end;
+}
+.top-nav button.plain {
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-weight: 500;
+  color: #3d5066;
+  white-space: nowrap;
+}
+.top-nav button.plain:hover:not(:disabled) {
+  background: #f1f5fa;
+  color: #14273c;
+}
+.top-nav button.plain.active {
+  background: #eaf2ff;
+  color: #145ede;
+  font-weight: 600;
+}
+.top-nav .nav-sep {
+  width: 1px;
+  height: 22px;
+  background: #dfe5ee;
+  margin: 0 4px;
+}
+.top-nav .user-btn {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-nav .nav-cta,
+.top-nav .signout-btn {
+  padding: 8px 15px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
 main {
   width: min(1100px, 90%);
   margin: 4.5vh auto;
+}
+main.wide-shell {
+  width: min(1280px, 94%);
+  margin: 28px auto 48px;
 }
 .login,
 .studio {
@@ -196,6 +241,15 @@ button.primary:hover:not(:disabled) {
   text-align: center;
   margin-top: 24px;
 }
+.signin .invite-field {
+  margin-bottom: 6px;
+}
+.signin .invite-field small.hint {
+  display: inline;
+  text-align: left;
+  margin-top: 0;
+  font-weight: 400;
+}
 .demo-login {
   margin-top: 20px;
   padding-top: 16px;
@@ -331,7 +385,10 @@ textarea {
 }
 @media (max-width: 760px) {
   header {
-    height: 65px;
+    padding: 10px 4%;
+    min-height: 60px;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .brand {
     font-size: 19px;
@@ -339,9 +396,28 @@ textarea {
   .brand svg {
     width: 25px;
   }
-  header nav {
+  header nav.top-nav {
     font-size: 13px;
-    gap: 2px;
+    gap: 4px;
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .top-nav button.plain,
+  .top-nav .nav-cta,
+  .top-nav .signout-btn {
+    padding: 7px 10px;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .top-nav .nav-sep {
+    display: none;
+  }
+  .top-nav .user-btn {
+    max-width: 140px;
   }
   .login,
   .studio {
