@@ -66,8 +66,17 @@ const accounts: Record<string, string> = {
   apple: "Apple ID",
   github: "GitHub",
 };
+const hiddenLoginProviders = new Set(["apple"]);
+const loginAccounts = computed<Record<string, string>>(() =>
+  Object.fromEntries(
+    Object.entries(accounts).filter(([p]) => !hiddenLoginProviders.has(p)),
+  ),
+);
 const messages: Record<string, string> = {
-  invite: "This account has not been invited; please contact the pilot coordinator.",
+  invite:
+    "This account is not registered yet. Enter an invite code and sign in with Google or GitHub.",
+  invite_invalid: "Invalid, expired, or used-up invite code.",
+  invite_provider: "New account registration only supports Google or GitHub.",
   cancel: "Authorization canceled.",
   denied: "Authorization failed; verify your identity and try again.",
   bind: "New identity linked.",
@@ -84,6 +93,7 @@ const status: Record<string, string> = {
 const auth = new URLSearchParams(location.search).get("auth") || "";
 const settings = ref(["reauth", "bind"].includes(auth));
 const notice = ref(messages[auth] || "");
+const inviteCode = ref("");
 const error = ref("");
 const releases = computed(
   () =>
@@ -292,8 +302,20 @@ onUnmounted(() => {
           <div class="eyebrow">CREATOR STUDIO</div>
           <h1>Sign in to Watch Face Studio</h1>
           <p>Manage watch face versions with collaborators and log real-device tests.</p>
+          <label class="invite-field">
+            <span>Invite code <small class="hint">(new accounts only)</small></span>
+            <input
+              v-model="inviteCode"
+              type="text"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              maxlength="64"
+              placeholder="Enter invite code to register"
+            />
+          </label>
           <form
-            v-for="(name, p) in accounts"
+            v-for="(name, p) in loginAccounts"
             :key="p"
             :action="'/auth/' + p + '/start'"
             method="post"
@@ -302,6 +324,11 @@ onUnmounted(() => {
               type="hidden"
               name="csrfmiddlewaretoken"
               :value="session.csrf"
+            />
+            <input
+              type="hidden"
+              name="invite_code"
+              :value="inviteCode.trim()"
             />
             <button :disabled="!session.providers.includes(p)">
               <svg v-if="p === 'google'" viewBox="0 0 24 24">
@@ -344,7 +371,7 @@ onUnmounted(() => {
           </form>
           <small>{{
             session.providers.length
-              ? "Use an invited account."
+              ? "Existing users can sign in directly. New accounts need an invite code with Google or GitHub."
               : "Sign-in providers are not configured; contact an administrator."
           }}</small>
           <div v-if="session.demo" class="demo-login">

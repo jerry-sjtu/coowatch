@@ -20,11 +20,41 @@ from django.views.decorators.http import require_GET, require_POST
 from apps.projects.models import Member, Project
 
 from . import providers
-from .models import PROVIDERS, Admission, Audit, Authorization, User
+from .models import (
+    PROVIDERS,
+    REGISTRATION_PROVIDERS,
+    Admission,
+    Audit,
+    Authorization,
+    InviteCode,
+    User,
+)
 
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def normalize_invite_code(raw):
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip().upper()
+
+
+def get_usable_invite(code_digest, lock=False):
+    if not code_digest:
+        return None
+    qs = InviteCode.objects.filter(code_digest=code_digest, enabled=True)
+    if lock:
+        qs = qs.select_for_update()
+    invite = qs.first()
+    if not invite:
+        return None
+    if invite.expires_at and invite.expires_at <= now():
+        return None
+    if invite.used_count >= invite.max_uses:
+        return None
+    return invite
 
 
 def audit(request, action, target):
@@ -80,6 +110,18 @@ def start(request, p):
         return rejected(request, p)
     if purpose == "bind" and request.session.get("reauth_until", 0) < now().timestamp():
         return rejected(request, p, "reauth")
+    invite_code = (
+        normalize_invite_code(request.POST.get("invite_code", ""))
+        if purpose == "login"
+        else ""
+    )
+    invite_code_digest = ""
+    if invite_code:
+        if p not in REGISTRATION_PROVIDERS:
+            return rejected(request, p, "invite_provider")
+        invite_code_digest = digest(invite_code)
+        if not get_usable_invite(invite_code_digest):
+            return rejected(request, p, "invite_invalid")
     state = secrets.token_urlsafe(32)
     browser = request.session.setdefault("oauth_browser", secrets.token_hex(32))
     Authorization.objects.filter(expires__lt=now()).delete()
@@ -89,6 +131,7 @@ def start(request, p):
         provider=p,
         nonce=secrets.token_hex(32),
         purpose=purpose,
+        invite_code_digest=invite_code_digest,
         user=u,
         expires=now() + timedelta(minutes=10),
     )
@@ -118,41 +161,75 @@ def establish(request, entry, uid):
     p = entry.provider
     identity = {"provider": p, "uid": uid}
     if entry.purpose == "login":
-        grant = (
-            Admission.objects.select_for_update()
-            .filter(**identity, enabled=True)
-            .first()
-        )
-        if not grant or grant.uid != uid:
-            return rejected(request, p, "invite")
+        grant = Admission.objects.select_for_update().filter(**identity).first()
         account = (
             SocialAccount.objects.select_related("user").filter(**identity).first()
         )
-        if account:
-            if account.uid != uid or grant.bound_user_id != account.user_id:
+        action = "auth.login"
+        audit_target = p
+        if grant:
+            if not grant.enabled or grant.uid != uid:
                 return rejected(request, p)
-            user = account.user
+            if account:
+                if account.uid != uid or grant.bound_user_id != account.user_id:
+                    return rejected(request, p)
+                user = account.user
+            else:
+                if grant.bound_user_id:
+                    return rejected(request, p)
+                user = User.objects.create_user(
+                    username=uuid.uuid4().hex, first_name=grant.display_name
+                )
+                account = SocialAccount.objects.create(user=user, **identity)
+                if grant.initial_role:
+                    project, _ = Project.objects.get_or_create(
+                        slug="tides", defaults={"name": "Tides"}
+                    )
+                    Member.objects.create(
+                        user=user, project=project, role=grant.initial_role
+                    )
+                grant.bound_user = user
+                grant.save()
         else:
-            if grant.bound_user_id:
+            if account:
                 return rejected(request, p)
+            if p not in REGISTRATION_PROVIDERS:
+                return rejected(request, p, "invite_provider")
+            if not entry.invite_code_digest:
+                return rejected(request, p, "invite")
+            invite = get_usable_invite(entry.invite_code_digest, lock=True)
+            if not invite:
+                return rejected(request, p, "invite_invalid")
+            display_name = invite.default_name or "Creator"
             user = User.objects.create_user(
-                username=uuid.uuid4().hex, first_name=grant.display_name
+                username=uuid.uuid4().hex, first_name=display_name
+            )
+            grant = Admission.objects.create(
+                **identity,
+                display_name=display_name,
+                enabled=True,
+                initial_role=invite.initial_role,
+                bound_user=user,
             )
             account = SocialAccount.objects.create(user=user, **identity)
-            if grant.initial_role:
+            if invite.initial_role:
                 project, _ = Project.objects.get_or_create(
                     slug="tides", defaults={"name": "Tides"}
                 )
                 Member.objects.create(
-                    user=user, project=project, role=grant.initial_role
+                    user=user, project=project, role=invite.initial_role
                 )
-            grant.bound_user = user
-            grant.save()
+            invite.used_count += 1
+            invite.save(update_fields=["used_count"])
+            action = "auth.register"
+            audit_target = f"{p}:{invite.code_prefix}"
         if not user.is_active:
             return rejected(request, p)
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session.pop("oauth_browser", None)
         request.session["identity"] = account.pk
+        audit(request, action, audit_target)
+        return redirect("/")
     else:
         user = User.objects.select_for_update().get(pk=entry.user_id)
         if entry.purpose == "reauth":

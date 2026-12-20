@@ -4,6 +4,7 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 
 PROVIDERS = ("google", "apple", "github")
+REGISTRATION_PROVIDERS = ("google", "github")
 
 
 class User(AbstractUser):
@@ -38,7 +39,32 @@ class Authorization(models.Model):
     expires = models.DateTimeField(db_index=True)
     purpose = models.CharField(max_length=12)
     verified_uid = models.CharField(max_length=191, blank=True)
+    invite_code_digest = models.CharField(max_length=64, blank=True)
     user = models.ForeignKey(User, null=True, on_delete=models.CASCADE)
+
+
+class InviteCode(models.Model):
+    code_digest = models.CharField(max_length=64, unique=True)
+    code_prefix = models.CharField(max_length=16, blank=True)
+    note = models.CharField(max_length=128, blank=True)
+    default_name = models.CharField(max_length=64, default="Creator")
+    initial_role = models.CharField(
+        max_length=12,
+        blank=True,
+        choices=[("", "No project"), ("creator", "Collaborator"), ("owner", "Owner")],
+    )
+    max_uses = models.PositiveIntegerField(default=1)
+    used_count = models.PositiveIntegerField(default=0)
+    enabled = models.BooleanField(default=True)
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_invites",
+    )
 
 
 class Audit(models.Model):

@@ -196,6 +196,15 @@ button.primary:hover:not(:disabled) {
   text-align: center;
   margin-top: 24px;
 }
+.signin .invite-field {
+  margin-bottom: 6px;
+}
+.signin .invite-field small.hint {
+  display: inline;
+  text-align: left;
+  margin-top: 0;
+  font-weight: 400;
+}
 .demo-login {
   margin-top: 20px;
   padding-top: 16px;
