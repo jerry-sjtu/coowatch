@@ -2,6 +2,8 @@ import base64
 import hashlib
 import inspect
 import os
+import threading
+import time
 
 from django.conf import settings
 from django.utils.module_loading import import_string
@@ -203,7 +205,7 @@ def resolve_signing_secret(name: str) -> str:
         via_provider = _resolve_via_provider_without_ciphertext(name)
         if via_provider:
             return via_provider
-        return _read_setting_or_env(name)
+        return ""
     raise BuildError(
         "invalid_signing_secret_backend",
         {"error": "invalid_signing_secret_backend", "backend": backend},
@@ -211,34 +213,49 @@ def resolve_signing_secret(name: str) -> str:
 
 
 def _key_material_digest(b64_value: str) -> str:
-    cleaned = (b64_value or "").strip()
+    cleaned = "".join((b64_value or "").split())
     if not cleaned:
         return ""
     try:
         raw = base64.b64decode(cleaned, validate=True)
-    except Exception:
-        raw = cleaned.encode("utf-8")
+    except Exception as exc:
+        raise BuildError(
+            "invalid_keystore_encoding",
+            {"error": "invalid_keystore_encoding"},
+        ) from exc
     return hashlib.sha256(raw).hexdigest()
 
 
 def enforce_key_separation() -> dict[str, str]:
     seen_digests: dict[str, str] = {}
     resolved_digests: dict[str, str] = {}
-    for key_name in PRODUCTION_KEY_MATERIAL_NAMES:
+    for key_name in (*PRODUCTION_KEY_MATERIAL_NAMES, "WEAROS_DEBUG_KEYSTORE_B64", "GARMIN_DEBUG_KEY_DER_B64"):
         val = resolve_signing_secret(key_name)
-        digest = _key_material_digest(val)
+        if not val or not val.strip():
+            continue
+        is_prod = key_name in PRODUCTION_KEY_MATERIAL_NAMES
+        if is_prod:
+            digest = _key_material_digest(val)
+        else:
+            try:
+                digest = _key_material_digest(val)
+            except BuildError:
+                continue
         if not digest:
             continue
         if digest in seen_digests:
-            raise BuildError(
-                "keystore_separation_violation",
-                {
-                    "error": "keystore_separation_violation",
-                    "conflicting_keys": sorted([seen_digests[digest], key_name]),
-                },
-            )
+            other = seen_digests[digest]
+            if is_prod or other in PRODUCTION_KEY_MATERIAL_NAMES:
+                raise BuildError(
+                    "keystore_separation_violation",
+                    {
+                        "error": "keystore_separation_violation",
+                        "conflicting_keys": sorted([other, key_name]),
+                    },
+                )
         seen_digests[digest] = key_name
-        resolved_digests[key_name] = digest
+        if is_prod:
+            resolved_digests[key_name] = digest
     return resolved_digests
 
 
@@ -303,17 +320,37 @@ def resolve_garmin_signing_material(signing_mode: str) -> str:
     raise BuildError("invalid_signing_mode", {"error": "invalid_signing_mode"})
 
 
-def all_configured_signing_secrets() -> tuple[str, ...]:
-    collected: set[str] = set()
+_ALL_SECRETS_CACHE_LOCK = threading.Lock()
+_ALL_SECRETS_CACHE: dict[tuple, tuple[float, tuple[str, ...]]] = {}
+_ALL_SECRETS_TTL_SECONDS = 30.0
+
+
+def _all_secrets_cache_key() -> tuple:
     backend = (_read_setting_or_env("SIGNING_SECRET_BACKEND") or "env").strip().lower()
     provider_path = (_read_setting_or_env("SIGNING_SECRET_PROVIDER") or "").strip()
-    for name in ALL_SIGNING_SECRET_NAMES:
-        raw_env = _read_setting_or_env(name)
+    raw_items = tuple(
+        (name, _read_setting_or_env(name), _read_ciphertext_b64(name))
+        for name in ALL_SIGNING_SECRET_NAMES
+    )
+    return (backend, provider_path, raw_items)
+
+
+def all_configured_signing_secrets() -> tuple[str, ...]:
+    cache_key = _all_secrets_cache_key()
+    now_mono = time.monotonic()
+    with _ALL_SECRETS_CACHE_LOCK:
+        cached = _ALL_SECRETS_CACHE.get(cache_key)
+        if cached and now_mono - cached[0] < _ALL_SECRETS_TTL_SECONDS:
+            return cached[1]
+
+    collected: set[str] = set()
+    backend = cache_key[0]
+    provider_path = cache_key[1]
+    for name, raw_env, cipher in cache_key[2]:
         if raw_env and len(raw_env) >= 4:
             collected.add(raw_env)
             if raw_env.strip() and len(raw_env.strip()) >= 4:
                 collected.add(raw_env.strip())
-        cipher = _read_ciphertext_b64(name)
         if cipher and len(cipher) >= 4:
             collected.add(cipher)
         if backend == "kms" and (cipher or provider_path):
@@ -325,4 +362,9 @@ def all_configured_signing_secrets() -> tuple[str, ...]:
                 collected.add(resolved)
                 if resolved.strip() and len(resolved.strip()) >= 4:
                     collected.add(resolved.strip())
-    return tuple(sorted(collected, key=len, reverse=True))
+    result = tuple(sorted(collected, key=len, reverse=True))
+    with _ALL_SECRETS_CACHE_LOCK:
+        if len(_ALL_SECRETS_CACHE) >= 32:
+            _ALL_SECRETS_CACHE.clear()
+        _ALL_SECRETS_CACHE[cache_key] = (now_mono, result)
+    return result

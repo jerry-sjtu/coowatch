@@ -227,7 +227,7 @@ def _prepare_keystore(signing_mode, tmp_path: Path):
         return ks_path, alias, pwd, pwd, ""
 
     try:
-        raw_ks = base64.b64decode(b64, validate=True)
+        raw_ks = base64.b64decode("".join((b64 or "").split()), validate=True)
     except Exception as exc:
         raise BuildError(
             "invalid_keystore_encoding", {"error": "invalid_keystore_encoding"}
@@ -253,7 +253,7 @@ def _prepare_garmin_key(signing_mode, tmp_path: Path):
         return key_path, ""
 
     try:
-        raw_key = base64.b64decode(b64, validate=True)
+        raw_key = base64.b64decode("".join((b64 or "").split()), validate=True)
     except Exception as exc:
         raise BuildError(
             "invalid_garmin_key_encoding",

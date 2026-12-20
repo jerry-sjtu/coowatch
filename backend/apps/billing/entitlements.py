@@ -33,14 +33,12 @@ def check_catalog_entitlement(user, submission, listing):
     if (
         listing is not None
         and PlayProduct.objects.filter(
-            listing=listing, price_minor=0, active=True
+            listing=listing, purchase_type="one_time", price_minor=0, active=True
         ).exists()
     ):
         return True, "free"
     if not user or not getattr(user, "is_authenticated", False):
         return False, None
-    if has_active_subscription(user):
-        return True, "subscription"
     if (
         listing is not None
         and WatchFaceEntitlement.objects.filter(
@@ -48,6 +46,8 @@ def check_catalog_entitlement(user, submission, listing):
         ).exists()
     ):
         return True, "purchase"
+    if has_active_subscription(user):
+        return True, "subscription"
     return False, None
 
 
@@ -62,11 +62,7 @@ def _today_ai_push_count(user) -> int:
         hour=0, minute=0, second=0, microsecond=0
     )
     try:
-        return (
-            model.objects.filter(author=user, created__gte=day_start)
-            .exclude(status="failed")
-            .count()
-        )
+        return model.objects.filter(author=user, created__gte=day_start).count()
     except (OperationalError, ProgrammingError):
         return 0
 

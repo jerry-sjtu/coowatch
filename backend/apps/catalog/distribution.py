@@ -57,6 +57,8 @@ def _parse_uuid(raw, label="ID"):
 
 
 def _resolve_push_build(sub):
+    region = sub.listing.region if getattr(sub, "listing_id", None) else "GLOBAL"
+    allowed_regions = (region,) if region == "GLOBAL" else (region, "GLOBAL")
     return (
         Build.objects.filter(
             project=sub.publisher.project,
@@ -64,12 +66,18 @@ def _resolve_push_build(sub):
             revision=sub.snapshot.inspection.revision,
             target_format="wearos_wff_apk",
             signing_mode="platform_push",
+            target_region__in=allowed_regions,
             artifact__state="ready",
         )
-        .filter(Q(task__isnull=True) | Q(task__state="done"))
+        .filter(Q(task__isnull=True, finished_at__isnull=False) | Q(task__state="done"))
         .exclude(validation_token="")
         .select_related("artifact", "task")
         .order_by(
+            Case(
+                When(target_region=region, then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            ),
             Case(
                 When(compiler_version=settings.COMPILER_VERSION, then=Value(0)),
                 default=Value(1),
@@ -351,8 +359,14 @@ def _authorize_payload(request, slug):
     region = (request.query_params.get("region") or "").strip() or None
     listing_id = (request.query_params.get("listing") or "").strip() or None
     if request.method == "POST" and isinstance(request.data, dict):
-        region = region or request.data.get("region")
-        listing_id = listing_id or request.data.get("listing")
+        raw_region = request.data.get("region")
+        raw_listing = request.data.get("listing")
+        if raw_region is not None and not isinstance(raw_region, str):
+            raise s.ValidationError({"region": "Must be a string"})
+        if raw_listing is not None and not isinstance(raw_listing, str):
+            raise s.ValidationError({"listing": "Must be a string"})
+        region = region or (raw_region.strip() if isinstance(raw_region, str) else None)
+        listing_id = listing_id or (raw_listing.strip() if isinstance(raw_listing, str) else None)
     region = (region or "GLOBAL").strip() or "GLOBAL"
 
     sub, build = _resolve_live_push_entry(slug, region=region, listing_id=listing_id)

@@ -100,6 +100,27 @@ def clear_test_purchases() -> None:
     _LOCAL_ACKNOWLEDGED.clear()
 
 
+_ZERO_DECIMAL_CURRENCIES = frozenset({
+    "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW",
+    "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
+})
+_THREE_DECIMAL_CURRENCIES = frozenset({
+    "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND",
+})
+
+
+def _micros_to_minor(micros, currency: str) -> int:
+    if not micros:
+        return 0
+    val = int(micros)
+    cur = (currency or "USD").upper()
+    if cur in _ZERO_DECIMAL_CURRENCIES:
+        return val // 1_000_000
+    if cur in _THREE_DECIMAL_CURRENCIES:
+        return val // 1_000
+    return val // 10_000
+
+
 def _parse_datetime(value, default: datetime) -> datetime:
     if value is None:
         return default
@@ -107,17 +128,26 @@ def _parse_datetime(value, default: datetime) -> datetime:
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         # Handle milliseconds vs seconds
-        ts = float(value) / 1000.0 if float(value) > 1e11 else float(value)
-        return datetime.fromtimestamp(ts, tz=timezone.utc)
+        try:
+            ts = float(value) / 1000.0 if float(value) > 1e11 else float(value)
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError) as exc:
+            raise PlayBillingVerificationError("Invalid timestamp in billing payload", code="invalid_rtdn") from exc
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
             return default
         if re.fullmatch(r"-?\d+(?:\.\d+)?", stripped):
-            num = float(stripped)
-            ts = num / 1000.0 if abs(num) > 1e11 else num
-            return datetime.fromtimestamp(ts, tz=timezone.utc)
-        parsed = datetime.fromisoformat(stripped.replace("Z", "+00:00"))
+            try:
+                num = float(stripped)
+                ts = num / 1000.0 if abs(num) > 1e11 else num
+                return datetime.fromtimestamp(ts, tz=timezone.utc)
+            except (ValueError, OverflowError, OSError) as exc:
+                raise PlayBillingVerificationError("Invalid timestamp in billing payload", code="invalid_rtdn") from exc
+        try:
+            parsed = datetime.fromisoformat(stripped.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise PlayBillingVerificationError("Invalid ISO datetime in billing payload", code="invalid_rtdn") from exc
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     return default
 
@@ -221,6 +251,21 @@ def _parse_rtdn_envelope(request) -> list[RtdnEvent]:
         )
     if not events:
         raise PlayBillingVerificationError("Unrecognized RTDN notification payload", code="invalid_rtdn")
+    if len(events) > 1:
+        events = [
+            RtdnEvent(
+                message_id=f"{ev.message_id}:{ev.event_kind}",
+                package_name=ev.package_name,
+                event_kind=ev.event_kind,
+                notification_type=ev.notification_type,
+                purchase_token=ev.purchase_token,
+                product_id=ev.product_id,
+                order_id=ev.order_id,
+                event_time=ev.event_time,
+                raw_payload=ev.raw_payload,
+            )
+            for ev in events
+        ]
     return events
 
 
@@ -552,7 +597,9 @@ class LocalPlayBillingAdapter(PlayBillingAdapter):
             provided = auth_header[7:].strip()
         elif "HTTP_X_RTDN_TOKEN" in request.META:
             provided = request.META["HTTP_X_RTDN_TOKEN"].strip()
-        if not provided or not secrets.compare_digest(provided, expected):
+        if not provided or not secrets.compare_digest(
+            provided.encode("utf-8"), expected.encode("utf-8")
+        ):
             raise PlayBillingAuthError("Invalid or missing RTDN authorization token")
         return _parse_rtdn_envelope(request)
 
@@ -584,6 +631,11 @@ class GooglePlayApiAdapter(PlayBillingAdapter):
         info = self._load_service_account()
         issued = int(now().timestamp())
         token_uri = info.get("token_uri") or GOOGLE_OAUTH_TOKEN_URL
+        if token_uri != GOOGLE_OAUTH_TOKEN_URL:
+            raise PlayBillingError(
+                "Untrusted token_uri in service account JSON",
+                code="play_credentials_invalid",
+            )
         assertion = jwt.encode(
             {
                 "iss": info["client_email"],
@@ -678,16 +730,15 @@ class GooglePlayApiAdapter(PlayBillingAdapter):
         if not order_id:
             raise PlayBillingVerificationError("Missing orderId from Google Play")
         purchased_at = _parse_datetime(data.get("purchaseTimeMillis"), now())
+        currency = str(data.get("priceCurrencyCode") or "USD")
         return VerifiedProductPurchase(
             order_id=order_id,
             product_id=product_id,
             package_name=package_name,
             purchase_token=purchase_token,
             state=state,
-            gross_minor=int(data.get("priceAmountMicros", 0)) // 10000
-            if data.get("priceAmountMicros")
-            else 0,
-            currency=str(data.get("priceCurrencyCode") or "USD"),
+            gross_minor=_micros_to_minor(data.get("priceAmountMicros"), currency),
+            currency=currency,
             region=str(data.get("regionCode") or "GLOBAL"),
             purchased_at=purchased_at,
             acknowledged=data.get("acknowledgementState") == 1,

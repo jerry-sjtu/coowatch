@@ -128,18 +128,30 @@ class GatewayAiImageAdapter(AiImageAdapter):
                 "ai_image_rejected",
                 f"Gateway rejected prompt ({response.status_code})",
             )
-        if response.status_code >= 400:
+        if response.status_code >= 300:
             raise AiImageError(
                 "ai_image_gateway_error",
                 f"Gateway returned HTTP {response.status_code}",
             )
 
+        content_length = response.headers.get("Content-Length") if hasattr(response, "headers") else None
+        if content_length:
+            try:
+                if int(content_length) > 16 * 1024 * 1024:
+                    raise AiImageError("ai_image_invalid", "Gateway image response too large")
+            except ValueError:
+                pass
+
         try:
             payload = response.json()
             images = payload["images"]
-            if not isinstance(images, list) or not images:
+            if not isinstance(images, list) or not images or not isinstance(images[0], str):
                 raise ValueError("empty images list")
+            if len(images[0]) > 16 * 1024 * 1024:
+                raise ValueError("encoded image too large")
             raw = base64.b64decode(images[0], validate=True)
+        except AiImageError:
+            raise
         except Exception as exc:
             raise AiImageError("ai_image_invalid", "Malformed gateway image response") from exc
 
@@ -246,7 +258,7 @@ class WebhookPushDeliveryAdapter(PushDeliveryAdapter):
         except requests.RequestException as exc:
             raise PushDeliveryError("push_dispatch_error", type(exc).__name__) from exc
 
-        if response.status_code >= 400:
+        if response.status_code >= 300:
             raise PushDeliveryError(
                 "push_dispatch_error",
                 f"Push webhook returned HTTP {response.status_code}",
@@ -280,7 +292,6 @@ def get_image_adapter() -> AiImageAdapter:
 
 def get_push_adapter() -> PushDeliveryAdapter:
     backend = getattr(settings, "PUSH_DELIVERY_BACKEND", "local")
-    endpoint = getattr(settings, "PUSH_DELIVERY_ENDPOINT", "")
-    if backend == "local" or not endpoint:
+    if backend == "local":
         return LocalPushDeliveryAdapter()
     return WebhookPushDeliveryAdapter()

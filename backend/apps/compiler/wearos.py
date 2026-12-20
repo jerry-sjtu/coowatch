@@ -1062,7 +1062,7 @@ class WearOsWffEmitter:
     def _build_manifest_xml(self, build, package_name):
         ET.register_namespace("android", ANDROID_NS)
         min_sdk = (
-            int(getattr(settings, "ANDROID_PUSH_MIN_SDK", 36))
+            max(36, int(getattr(settings, "ANDROID_PUSH_MIN_SDK", 36)))
             if build.signing_mode == "platform_push"
             else int(settings.ANDROID_MIN_SDK)
         )

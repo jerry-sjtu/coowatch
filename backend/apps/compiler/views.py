@@ -22,7 +22,7 @@ from config.api import Conflict, membership, validate, write_once
 
 from .garmin import GARMIN_DEVICES, GARMIN_RESOLUTION_BUCKETS
 from .models import Build
-from .services import check_build_licenses, enqueue_catalog_recompilation
+from .services import check_build_licenses, enqueue_catalog_recompilation, revalidate_build
 from .toolchain import detect_toolchains
 from .wearos import sanitize_package_name
 
@@ -261,6 +261,11 @@ def download(request, id):
         raise PermissionDenied("Only the project owner can download platform-signed builds")
     if not build.artifact_id or build.artifact.state != "ready":
         raise Http404
+    _, license_errors = revalidate_build(build, region=build.target_region or "GLOBAL")
+    if license_errors:
+        raise Conflict(
+            license_errors[0] if len(license_errors) == 1 else "Build license is no longer valid"
+        )
     data = storage.read(build.artifact.object_key, MAX_SIZE)
     if sha(data) != build.artifact.digest:
         raise Conflict("File verification failed")
@@ -305,6 +310,13 @@ def recompile_catalog(request):
 
     if request.method == "GET":
         compiler_version = request.query_params.get("compiler_version") or None
+        if compiler_version is not None:
+            compiler_version = compiler_version.strip() or None
+            if compiler_version and (
+                len(compiler_version) > 64
+                or not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", compiler_version)
+            ):
+                raise s.ValidationError("Invalid compiler_version")
         raw_project = request.query_params.get("project")
         project_id = None
         if raw_project:
@@ -321,8 +333,11 @@ def recompile_catalog(request):
         return Response(summary, 200)
 
     data = validate(RecompileCatalogRequest, request)
+    target_version = (data.get("compiler_version") or "").strip() or None
+    if target_version and not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", target_version):
+        raise s.ValidationError("Invalid compiler_version")
     summary = enqueue_catalog_recompilation(
-        target_version=(data.get("compiler_version") or "").strip() or None,
+        target_version=target_version,
         project_id=data.get("project"),
         dry_run=bool(data.get("dry_run", False)),
         actor=request.user,

@@ -61,15 +61,11 @@ def get_or_create_workspace(user) -> MemberWorkspace:
 def ai_push_quota(user) -> dict:
     limit = int(getattr(settings, "AI_PUSH_DAILY_LIMIT", 20))
     day = now().replace(hour=0, minute=0, second=0, microsecond=0)
-    used = (
-        AiPushJob.objects.filter(
-            author=user,
-            created__gte=day,
-            created__lt=day + timedelta(days=1),
-        )
-        .exclude(status="failed")
-        .count()
-    )
+    used = AiPushJob.objects.filter(
+        author=user,
+        created__gte=day,
+        created__lt=day + timedelta(days=1),
+    ).count()
     return {
         "limit": limit,
         "used": used,
@@ -439,6 +435,9 @@ def execute_ai_push_task(task: Task):
 
         # Stage 3: Compile Wear OS Watch Face Push APK (minSdkVersion=36, platform_push)
         t0 = time.perf_counter()
+        with transaction.atomic():
+            if not _lock_valid_lease(task):
+                return "failed", {"error": "ai_push_lease_expired"}
         build = Build.objects.create(
             project=workspace.project,
             author=ai_job.author,
@@ -456,6 +455,7 @@ def execute_ai_push_task(task: Task):
             compiler_version=settings.COMPILER_VERSION,
         )
         ai_job.build = build
+        AiPushJob.objects.filter(pk=ai_job.pk).update(build=build)
         outcome = compiler_services.compile_wearos_push_build(build)
         if isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] != "done":
             err_info = outcome[1] if isinstance(outcome[1], dict) else {}
@@ -566,7 +566,7 @@ def execute_ai_push_task(task: Task):
         )
     except BuildError as exc:
         diag = exc.diagnostics if isinstance(exc.diagnostics, dict) else {}
-        detail = str(
+        safe_detail = str(
             diag.get("validator_errors")
             or diag.get("license_errors")
             or diag.get("errors")
@@ -576,16 +576,16 @@ def execute_ai_push_task(task: Task):
             ai_job,
             task=task,
             error_code=exc.code,
-            error_detail=detail,
+            error_detail=safe_detail,
             stage_timings=stage_timings,
             total_t0=total_t0,
         )
-    except ValidationError as exc:
+    except ValidationError:
         return _fail_ai_job(
             ai_job,
             task=task,
             error_code="cff_validation_failed",
-            error_detail=str(exc.detail if hasattr(exc, "detail") else exc),
+            error_detail="Generated watch face design failed validation",
             stage_timings=stage_timings,
             total_t0=total_t0,
         )
@@ -595,7 +595,7 @@ def execute_ai_push_task(task: Task):
             ai_job,
             task=task,
             error_code=type(exc).__name__,
-            error_detail=str(exc),
+            error_detail="Internal error during AI push pipeline",
             stage_timings=stage_timings,
             total_t0=total_t0,
         )

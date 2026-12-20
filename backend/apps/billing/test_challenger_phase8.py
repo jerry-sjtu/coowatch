@@ -90,3 +90,131 @@ class Phase8BillingRevocationRegressionTests(TestCase):
                 expires_at__gt=now(),
             ).exists()
         )
+
+    def test_currency_aware_micros_conversion(self):
+        from .adapters import _micros_to_minor
+
+        self.assertEqual(_micros_to_minor(4_990_000, "USD"), 499)
+        self.assertEqual(_micros_to_minor(500_000_000, "JPY"), 500)
+        self.assertEqual(_micros_to_minor(1_500_000, "KWD"), 1500)
+
+    def test_multi_event_rtdn_processes_both_events_and_rejects_foreign_package(self):
+        import base64
+        import json
+        from .models import BillingWebhookEvent
+
+        hdr = {"HTTP_AUTHORIZATION": f"Bearer {self.raw_token}"}
+        r1 = self.client.post(
+            "/api/v1/mobile/billing/verify",
+            {
+                "product_id": "coowatch_sub_monthly",
+                "purchase_token": "local-sub-monthly-bundle-tok",
+                "purchase_type": "subscription",
+            },
+            content_type="application/json",
+            **hdr,
+        )
+        self.assertEqual(r1.status_code, 201, r1.content)
+        order_id = r1.json()["order"]["order_id"]
+
+        # Envelope with BOTH subscriptionNotification (active/renew) AND voidedPurchaseNotification
+        inner = {
+            "packageName": "com.coowatch.push",
+            "eventTimeMillis": str(int(now().timestamp() * 1000)),
+            "subscriptionNotification": {
+                "notificationType": 3,
+                "purchaseToken": "local-sub-monthly-bundle-tok",
+                "subscriptionId": "coowatch_sub_monthly",
+            },
+            "voidedPurchaseNotification": {
+                "purchaseToken": "local-sub-monthly-bundle-tok",
+                "orderId": order_id,
+                "refundType": 1,
+            },
+        }
+        envelope = {
+            "message": {
+                "messageId": "bundle-msg-1",
+                "data": base64.b64encode(json.dumps(inner).encode()).decode(),
+            }
+        }
+        r_rtdn = self.client.post(
+            "/api/v1/mobile/billing/rtdn",
+            envelope,
+            content_type="application/json",
+            HTTP_AUTHORIZATION="Bearer challenger-rtdn-secret",
+        )
+        self.assertEqual(r_rtdn.status_code, 200, r_rtdn.content)
+        self.assertFalse(has_active_subscription(self.user))
+        self.assertTrue(
+            BillingWebhookEvent.objects.filter(message_id="bundle-msg-1:subscription").exists()
+        )
+        self.assertTrue(
+            BillingWebhookEvent.objects.filter(message_id="bundle-msg-1:voided").exists()
+        )
+
+        # Foreign package event is ignored
+        foreign = {
+            "message": {
+                "messageId": "foreign-pkg-1",
+                "data": base64.b64encode(
+                    json.dumps(
+                        {
+                            "packageName": "com.other.app",
+                            "eventTimeMillis": str(int(now().timestamp() * 1000)),
+                            "voidedPurchaseNotification": {
+                                "purchaseToken": "local-sub-bundle-tok",
+                                "orderId": order_id,
+                            },
+                        }
+                    ).encode()
+                ).decode(),
+            }
+        }
+        r_foreign = self.client.post(
+            "/api/v1/mobile/billing/rtdn",
+            foreign,
+            content_type="application/json",
+            HTTP_AUTHORIZATION="Bearer challenger-rtdn-secret",
+        )
+        self.assertEqual(r_foreign.status_code, 200, r_foreign.content)
+        self.assertEqual(
+            BillingWebhookEvent.objects.get(message_id="foreign-pkg-1").status,
+            "ignored",
+        )
+
+    def test_subscription_product_mismatch_rejected(self):
+        from .adapters import register_test_purchase
+
+        register_test_purchase(
+            "tok-mismatch-1",
+            {
+                "purchase_type": "subscription",
+                "order_id": "GPA.MISMATCH.1",
+                "product_id": "coowatch_sub_monthly",
+                "state": "active",
+                "gross_minor": 499,
+                "currency": "USD",
+            },
+        )
+        hdr = {"HTTP_AUTHORIZATION": f"Bearer {self.raw_token}"}
+        resp = self.client.post(
+            "/api/v1/mobile/billing/verify",
+            {
+                "product_id": "coowatch_sub_yearly",
+                "purchase_token": "tok-mismatch-1",
+                "purchase_type": "subscription",
+            },
+            content_type="application/json",
+            **hdr,
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_rtdn_non_ascii_token_does_not_500(self):
+        resp = self.client.post(
+            "/api/v1/mobile/billing/rtdn",
+            {"message": {"messageId": "m1"}},
+            content_type="application/json",
+            HTTP_X_RTDN_TOKEN="非ASCII",
+        )
+        self.assertIn(resp.status_code, (401, 403))

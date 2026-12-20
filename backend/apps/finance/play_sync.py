@@ -2,7 +2,7 @@ from collections import defaultdict
 from datetime import timezone
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils.timezone import now
 
 from apps.catalog.publishing import document
@@ -18,6 +18,7 @@ def _compute_store_fee(order, gross_minor: int, fee_bps: int | None) -> tuple[in
         fee_bps is None
         and order.store_fee_minor is not None
         and order.net_minor is not None
+        and int(order.store_fee_minor) >= 0
         and gross_minor - order.store_fee_minor == order.net_minor
         and not (gross_minor > 0 and order.store_fee_minor == 0 and order.net_minor == 0)
     ):
@@ -56,22 +57,28 @@ def sync_play_order(order, *, submission=None, fee_bps=None):
         doc = document(snap)
         values = distribute(net_minor, doc)
         platform_fee = values.get("platform", 0)
-        entry = PlayLedgerEntry.objects.create(
-            order_id=order.order_id,
-            entry_type="sale",
-            purchase_type=order.purchase_type,
-            submission=sub,
-            period=period,
-            currency=order.currency,
-            gross_minor=gross_minor,
-            store_fee_minor=store_fee_minor,
-            net_minor=net_minor,
-            platform_fee_minor=platform_fee,
-            creator_pool_minor=0,
-            pool_settled=True,
-            snapshot_digest=snap.digest,
-            purchased_at=purchased_at,
-        )
+        try:
+            with transaction.atomic():
+                entry = PlayLedgerEntry.objects.create(
+                    order_id=order.order_id,
+                    entry_type="sale",
+                    purchase_type=order.purchase_type,
+                    submission=sub,
+                    period=period,
+                    currency=order.currency,
+                    gross_minor=gross_minor,
+                    store_fee_minor=store_fee_minor,
+                    net_minor=net_minor,
+                    platform_fee_minor=platform_fee,
+                    creator_pool_minor=0,
+                    pool_settled=True,
+                    snapshot_digest=snap.digest,
+                    purchased_at=purchased_at,
+                )
+        except IntegrityError:
+            return PlayLedgerEntry.objects.get(
+                order_id=order.order_id, entry_type="sale"
+            )
         author_bps = {a["id"]: a["bps"] for a in doc["authors"]}
         PlaySplit.objects.bulk_create(
             [
@@ -88,22 +95,28 @@ def sync_play_order(order, *, submission=None, fee_bps=None):
         )
         return entry
 
-    return PlayLedgerEntry.objects.create(
-        order_id=order.order_id,
-        entry_type="sale",
-        purchase_type=order.purchase_type,
-        submission=None,
-        period=period,
-        currency=order.currency,
-        gross_minor=gross_minor,
-        store_fee_minor=store_fee_minor,
-        net_minor=net_minor,
-        platform_fee_minor=0,
-        creator_pool_minor=net_minor,
-        pool_settled=False,
-        snapshot_digest="",
-        purchased_at=purchased_at,
-    )
+    try:
+        with transaction.atomic():
+            return PlayLedgerEntry.objects.create(
+                order_id=order.order_id,
+                entry_type="sale",
+                purchase_type=order.purchase_type,
+                submission=None,
+                period=period,
+                currency=order.currency,
+                gross_minor=gross_minor,
+                store_fee_minor=store_fee_minor,
+                net_minor=net_minor,
+                platform_fee_minor=0,
+                creator_pool_minor=net_minor,
+                pool_settled=False,
+                snapshot_digest="",
+                purchased_at=purchased_at,
+            )
+    except IntegrityError:
+        return PlayLedgerEntry.objects.get(
+            order_id=order.order_id, entry_type="sale"
+        )
 
 
 @transaction.atomic
@@ -124,23 +137,29 @@ def reverse_play_order(order):
 
     refund_at = now()
     period = refund_at.astimezone(timezone.utc).strftime("%Y-%m")
-    refund_entry = PlayLedgerEntry.objects.create(
-        order_id=order.order_id,
-        entry_type="refund",
-        purchase_type=sale.purchase_type,
-        submission=sale.submission,
-        period=period,
-        currency=sale.currency,
-        gross_minor=-sale.gross_minor,
-        store_fee_minor=-sale.store_fee_minor,
-        net_minor=-sale.net_minor,
-        platform_fee_minor=-sale.platform_fee_minor,
-        creator_pool_minor=-sale.creator_pool_minor,
-        pool_settled=True,
-        snapshot_digest=sale.snapshot_digest,
-        purchased_at=refund_at,
-        original=sale,
-    )
+    try:
+        with transaction.atomic():
+            refund_entry = PlayLedgerEntry.objects.create(
+                order_id=order.order_id,
+                entry_type="refund",
+                purchase_type=sale.purchase_type,
+                submission=sale.submission,
+                period=period,
+                currency=sale.currency,
+                gross_minor=-sale.gross_minor,
+                store_fee_minor=-sale.store_fee_minor,
+                net_minor=-sale.net_minor,
+                platform_fee_minor=-sale.platform_fee_minor,
+                creator_pool_minor=-sale.creator_pool_minor,
+                pool_settled=True,
+                snapshot_digest=sale.snapshot_digest,
+                purchased_at=refund_at,
+                original=sale,
+            )
+    except IntegrityError:
+        return PlayLedgerEntry.objects.get(
+            order_id=order.order_id, entry_type="refund"
+        )
     if not sale.pool_settled:
         sale.pool_settled = True
         sale.save(update_fields=["pool_settled"])

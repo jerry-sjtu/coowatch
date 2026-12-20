@@ -1,12 +1,12 @@
 import hashlib
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils.timezone import now
 from rest_framework.exceptions import ValidationError
 
 from apps.catalog.models import Listing, Submission
-from apps.catalog.publishing import document
+from apps.catalog.publishing import document, eligible
 from apps.finance.models import PlayLedgerEntry
 from apps.finance.play_sync import reverse_play_order, sync_play_order
 from config.api import Conflict
@@ -270,18 +270,20 @@ def verify_and_sync_purchase(
             effective_pkg, product_id, purchase_token
         )
 
-    with transaction.atomic():
-        if (
-            PlayOrder.objects.select_for_update()
-            .filter(purchase_token_hash=token_hash)
-            .exclude(user=user)
-            .exists()
-            or Subscription.objects.select_for_update()
-            .filter(purchase_token_hash=token_hash)
-            .exclude(user=user)
-            .exists()
-        ):
-            raise Conflict("Purchase token belongs to another account")
+    pending_ack = None
+    try:
+        with transaction.atomic():
+            if (
+                PlayOrder.objects.select_for_update()
+                .filter(purchase_token_hash=token_hash)
+                .exclude(user=user)
+                .exists()
+                or Subscription.objects.select_for_update()
+                .filter(purchase_token_hash=token_hash)
+                .exclude(user=user)
+                .exists()
+            ):
+                raise Conflict("Purchase token belongs to another account")
 
         if purchase_type == "one_time":
             existing_order = (
@@ -350,37 +352,43 @@ def verify_and_sync_purchase(
             if not is_reversal_on_existing and int(doc.get("price_minor", 0)) <= 0:
                 raise ValidationError("Free watch faces do not require purchase")
 
-            pp = PlayProduct.objects.filter(
-                product_id=product_id, purchase_type="one_time"
-            ).first()
-            if (
-                verified.raw_payload.get("adapter") == "local"
-                and "gross_minor" not in verified.raw_payload
-            ):
-                gross_minor = (
-                    pp.price_minor
-                    if pp
-                    else int(doc.get("price_minor", existing_order.gross_minor if existing_order else 0))
-                )
-                currency = pp.currency if pp else doc.get("currency", "USD")
-            elif verified.gross_minor > 0:
-                gross_minor = verified.gross_minor
-                currency = verified.currency or doc.get("currency", "USD")
-            elif pp:
-                gross_minor = pp.price_minor
-                currency = pp.currency
+            if is_reversal_on_existing:
+                gross_minor = existing_order.gross_minor
+                store_fee_minor = existing_order.store_fee_minor
+                net_minor = existing_order.net_minor
+                currency = existing_order.currency
             else:
-                gross_minor = int(
-                    doc.get("price_minor", existing_order.gross_minor if existing_order else 0)
-                )
-                currency = verified.currency or doc.get("currency", "USD")
+                pp = PlayProduct.objects.filter(
+                    product_id=product_id, purchase_type="one_time"
+                ).first()
+                if (
+                    verified.raw_payload.get("adapter") == "local"
+                    and "gross_minor" not in verified.raw_payload
+                ):
+                    gross_minor = (
+                        pp.price_minor
+                        if pp
+                        else int(doc.get("price_minor", existing_order.gross_minor if existing_order else 0))
+                    )
+                    currency = pp.currency if pp else doc.get("currency", "USD")
+                elif verified.gross_minor > 0:
+                    gross_minor = verified.gross_minor
+                    currency = verified.currency or doc.get("currency", "USD")
+                elif pp:
+                    gross_minor = pp.price_minor
+                    currency = pp.currency
+                else:
+                    gross_minor = int(
+                        doc.get("price_minor", existing_order.gross_minor if existing_order else 0)
+                    )
+                    currency = verified.currency or doc.get("currency", "USD")
 
-            store_fee_minor = (
-                verified.store_fee_minor
-                if verified.store_fee_minor is not None
-                else (gross_minor * settings.GOOGLE_PLAY_SERVICE_FEE_BPS + 5000) // 10000
-            )
-            net_minor = gross_minor - store_fee_minor
+                store_fee_minor = (
+                    verified.store_fee_minor
+                    if verified.store_fee_minor is not None
+                    else (gross_minor * settings.GOOGLE_PLAY_SERVICE_FEE_BPS + 5000) // 10000
+                )
+                net_minor = gross_minor - store_fee_minor
 
             if existing_order:
                 order = existing_order
@@ -430,14 +438,12 @@ def verify_and_sync_purchase(
                     },
                 )
                 if not verified.acknowledged:
-                    adapter.acknowledge_product(
-                        effective_pkg, product_id, purchase_token
-                    )
+                    pending_ack = ("one_time", effective_pkg, product_id, purchase_token, None)
                 finance_entry = sync_play_order(order, submission=sub)
             elif verified.state in ("refunded", "revoked"):
-                WatchFaceEntitlement.objects.filter(user=user, listing=listing).update(
-                    active=False, revoked_at=now()
-                )
+                WatchFaceEntitlement.objects.filter(
+                    user=user, listing=listing, order=order
+                ).update(active=False, revoked_at=now())
                 entitlement = WatchFaceEntitlement.objects.filter(
                     user=user, listing=listing
                 ).first()
@@ -448,243 +454,299 @@ def verify_and_sync_purchase(
                 ).first()
                 finance_entry = None
 
-            return created, {
-                "order": serialize_order(order),
-                "subscription": None,
-                "entitlement": serialize_entitlement(entitlement),
-                "finance_entry": serialize_finance_entry(finance_entry),
-            }
-
-        # Subscription verification & sync
-        attributed_sub = None
-        if attributed_submission_id:
-            attributed_sub = (
-                Submission.objects.select_related("snapshot")
-                .filter(public_id=attributed_submission_id)
-                .first()
+            result_payload = (
+                created,
+                {
+                    "order": serialize_order(order),
+                    "subscription": None,
+                    "entitlement": serialize_entitlement(entitlement),
+                    "finance_entry": serialize_finance_entry(finance_entry),
+                },
             )
-            if not attributed_sub:
-                raise ValidationError(
-                    {"attributed_submission_id": "Attributed submission not found"}
-                )
-
-        pp = PlayProduct.objects.filter(
-            product_id=product_id, purchase_type="subscription"
-        ).first()
-        if (
-            verified.raw_payload.get("adapter") == "local"
-            and "gross_minor" not in verified.raw_payload
-            and pp
-        ):
-            gross_minor = pp.price_minor
-            currency = pp.currency
-        elif verified.gross_minor > 0:
-            gross_minor = verified.gross_minor
-            currency = verified.currency
-        elif pp:
-            gross_minor = pp.price_minor
-            currency = pp.currency
         else:
-            gross_minor = verified.gross_minor
-            currency = verified.currency
-        store_fee_minor = (
-            verified.store_fee_minor
-            if verified.store_fee_minor is not None
-            else (gross_minor * settings.GOOGLE_PLAY_SERVICE_FEE_BPS + 5000) // 10000
-        )
-        net_minor = gross_minor - store_fee_minor
-
-        if verified.state in (
-            "active",
-            "grace",
-            "canceled",
-            "on_hold",
-            "paused",
-            "expired",
-        ):
-            order_state = "confirmed"
-        elif verified.state in ("refunded", "revoked"):
-            order_state = verified.state
-        else:
-            order_state = "pending"
-
-        existing_order = (
-            PlayOrder.objects.select_for_update()
-            .filter(order_id=verified.order_id)
-            .first()
-        )
-        existing_sub = (
-            Subscription.objects.select_for_update()
-            .filter(purchase_token_hash=token_hash)
-            .first()
-        )
-        if existing_order and existing_order.user_id != user.pk:
-            raise Conflict("Order belongs to another account")
-        target_sub_state = (
-            "revoked" if verified.state in ("refunded", "revoked") else verified.state
-        )
-        effective_existing_sub = existing_sub or (
-            Subscription.objects.select_for_update()
-            .filter(pk=existing_order.subscription_id)
-            .first()
-            if existing_order and existing_order.subscription_id
-            else None
-        )
-        if (
-            existing_order
-            and existing_order.state == order_state
-            and effective_existing_sub
-            and effective_existing_sub.state == target_sub_state
-            and (
-                target_sub_state == "revoked"
-                or (
-                    effective_existing_sub.auto_renewing == verified.auto_renewing
-                    and effective_existing_sub.expires_at == verified.expires_at
+            # Subscription verification & sync
+            effective_product_id = verified.product_id or product_id
+            if verified.product_id and product_id and verified.product_id != product_id:
+                raise PlayBillingVerificationError(
+                    "Subscription product_id does not match verified Google Play product",
+                    code="product_mismatch",
                 )
-            )
-        ):
-            finance_entry = (
-                PlayLedgerEntry.objects.filter(order_id=existing_order.order_id)
-                .order_by("-id")
-                .first()
-            )
-            return False, {
-                "order": serialize_order(existing_order),
-                "subscription": serialize_subscription(effective_existing_sub),
-                "entitlement": None,
-                "finance_entry": serialize_finance_entry(finance_entry),
-            }
-
-        current_time = now()
-        sub_state = target_sub_state
-        expires_at = (
-            min(verified.expires_at, current_time)
-            if verified.state in ("refunded", "revoked")
-            else verified.expires_at
-        )
-        auto_renewing = (
-            False
-            if verified.state in ("refunded", "revoked", "canceled", "expired")
-            else verified.auto_renewing
-        )
-        plan_interval = (
-            pp.plan_interval if (pp and pp.plan_interval) else verified.plan_interval
-        )
-
-        if verified.state in ("refunded", "revoked"):
-            prior_sub_ids = set()
-            if existing_order and existing_order.subscription_id:
-                prior_sub_ids.add(existing_order.subscription_id)
-            for s_id in Subscription.objects.filter(
-                user=user, latest_order_id=verified.order_id
-            ).values_list("id", flat=True):
-                prior_sub_ids.add(s_id)
-            if prior_sub_ids:
-                for prior in Subscription.objects.select_for_update().filter(
-                    pk__in=prior_sub_ids
+            attributed_sub = None
+            if attributed_submission_id:
+                attributed_sub = (
+                    Submission.objects.select_related("snapshot", "publisher", "listing")
+                    .filter(public_id=attributed_submission_id)
+                    .first()
+                )
+                if not attributed_sub:
+                    raise ValidationError(
+                        {"attributed_submission_id": "Attributed submission not found"}
+                    )
+                if (
+                    attributed_sub.state != "live"
+                    or attributed_sub.end is not None
+                    or attributed_sub.publisher.platform != "wearos"
+                    or not eligible(attributed_sub)
                 ):
-                    prior.state = "revoked"
-                    prior.auto_renewing = False
-                    prior.expires_at = min(prior.expires_at, current_time)
-                    prior.save(update_fields=["state", "auto_renewing", "expires_at"])
-            if existing_sub:
-                existing_sub.state = "revoked"
-                existing_sub.auto_renewing = False
-                existing_sub.expires_at = min(existing_sub.expires_at, current_time)
-                existing_sub.save(
-                    update_fields=["state", "auto_renewing", "expires_at"]
+                    raise ValidationError(
+                        {"attributed_submission_id": "Attributed submission is not a live eligible Wear OS listing"}
+                    )
+
+            existing_order = (
+                PlayOrder.objects.select_for_update()
+                .filter(order_id=verified.order_id)
+                .first()
+            )
+            existing_sub = (
+                Subscription.objects.select_for_update()
+                .filter(purchase_token_hash=token_hash)
+                .first()
+            )
+            if existing_order and existing_order.user_id != user.pk:
+                raise Conflict("Order belongs to another account")
+            if existing_sub and existing_sub.user_id != user.pk:
+                raise Conflict("Purchase token belongs to another account")
+
+            is_sub_reversal_on_existing = bool(
+                existing_order and verified.state in ("refunded", "revoked")
+            )
+            pp = PlayProduct.objects.filter(
+                product_id=effective_product_id, purchase_type="subscription"
+            ).first()
+            if is_sub_reversal_on_existing:
+                gross_minor = existing_order.gross_minor
+                store_fee_minor = existing_order.store_fee_minor
+                net_minor = existing_order.net_minor
+                currency = existing_order.currency
+            else:
+                if (
+                    verified.raw_payload.get("adapter") == "local"
+                    and "gross_minor" not in verified.raw_payload
+                    and pp
+                ):
+                    gross_minor = pp.price_minor
+                    currency = pp.currency
+                elif verified.gross_minor > 0:
+                    gross_minor = verified.gross_minor
+                    currency = verified.currency
+                elif pp:
+                    gross_minor = pp.price_minor
+                    currency = pp.currency
+                else:
+                    gross_minor = verified.gross_minor
+                    currency = verified.currency
+                store_fee_minor = (
+                    verified.store_fee_minor
+                    if verified.store_fee_minor is not None
+                    else (gross_minor * settings.GOOGLE_PLAY_SERVICE_FEE_BPS + 5000) // 10000
                 )
-                sub_obj = existing_sub
-            elif existing_order and existing_order.subscription_id:
-                sub_obj = Subscription.objects.get(pk=existing_order.subscription_id)
+                net_minor = gross_minor - store_fee_minor
+
+            if verified.state in (
+                "active",
+                "grace",
+                "canceled",
+                "on_hold",
+                "paused",
+                "expired",
+            ):
+                order_state = "confirmed"
+            elif verified.state in ("refunded", "revoked"):
+                order_state = verified.state
+            else:
+                order_state = "pending"
+
+            target_sub_state = (
+                "revoked" if verified.state in ("refunded", "revoked") else verified.state
+            )
+            effective_existing_sub = existing_sub or (
+                Subscription.objects.select_for_update()
+                .filter(pk=existing_order.subscription_id)
+                .first()
+                if existing_order and existing_order.subscription_id
+                else None
+            )
+            needs_sub_ack = (
+                verified.state in ("active", "grace", "canceled")
+                and not verified.acknowledged
+                and not (effective_existing_sub and effective_existing_sub.acknowledged)
+            )
+            if (
+                existing_order
+                and existing_order.state == order_state
+                and effective_existing_sub
+                and effective_existing_sub.state == target_sub_state
+                and not needs_sub_ack
+                and (
+                    target_sub_state == "revoked"
+                    or (
+                        effective_existing_sub.auto_renewing == verified.auto_renewing
+                        and effective_existing_sub.expires_at == verified.expires_at
+                    )
+                )
+            ):
+                finance_entry = (
+                    PlayLedgerEntry.objects.filter(order_id=existing_order.order_id)
+                    .order_by("-id")
+                    .first()
+                )
+                return False, {
+                    "order": serialize_order(existing_order),
+                    "subscription": serialize_subscription(effective_existing_sub),
+                    "entitlement": None,
+                    "finance_entry": serialize_finance_entry(finance_entry),
+                }
+
+            current_time = now()
+            sub_state = target_sub_state
+            expires_at = (
+                min(verified.expires_at, current_time)
+                if verified.state in ("refunded", "revoked")
+                else verified.expires_at
+            )
+            auto_renewing = (
+                False
+                if verified.state in ("refunded", "revoked", "canceled", "expired")
+                else verified.auto_renewing
+            )
+            plan_interval = (
+                pp.plan_interval if (pp and pp.plan_interval) else verified.plan_interval
+            )
+
+            if verified.state in ("refunded", "revoked"):
+                prior_sub_ids = set()
+                if existing_order and existing_order.subscription_id:
+                    prior_sub_ids.add(existing_order.subscription_id)
+                for s_id in Subscription.objects.filter(
+                    user=user, latest_order_id=verified.order_id
+                ).values_list("id", flat=True):
+                    prior_sub_ids.add(s_id)
+                if prior_sub_ids:
+                    for prior in Subscription.objects.select_for_update().filter(
+                        pk__in=prior_sub_ids
+                    ):
+                        prior.state = "revoked"
+                        prior.auto_renewing = False
+                        prior.expires_at = min(prior.expires_at, current_time)
+                        prior.save(update_fields=["state", "auto_renewing", "expires_at"])
+                if existing_sub:
+                    existing_sub.state = "revoked"
+                    existing_sub.auto_renewing = False
+                    existing_sub.expires_at = min(existing_sub.expires_at, current_time)
+                    existing_sub.save(
+                        update_fields=["state", "auto_renewing", "expires_at"]
+                    )
+                    sub_obj = existing_sub
+                elif existing_order and existing_order.subscription_id:
+                    sub_obj = Subscription.objects.get(pk=existing_order.subscription_id)
+                else:
+                    sub_obj, _ = Subscription.objects.update_or_create(
+                        purchase_token_hash=token_hash,
+                        defaults={
+                            "user": user,
+                            "product_id": effective_product_id,
+                            "plan_interval": plan_interval,
+                            "latest_order_id": verified.order_id,
+                            "state": "revoked",
+                            "started_at": verified.started_at,
+                            "expires_at": expires_at,
+                            "auto_renewing": False,
+                            "acknowledged": verified.acknowledged,
+                        },
+                    )
             else:
                 sub_obj, _ = Subscription.objects.update_or_create(
                     purchase_token_hash=token_hash,
                     defaults={
                         "user": user,
-                        "product_id": verified.product_id or product_id,
+                        "product_id": effective_product_id,
                         "plan_interval": plan_interval,
                         "latest_order_id": verified.order_id,
-                        "state": "revoked",
+                        "state": sub_state,
                         "started_at": verified.started_at,
                         "expires_at": expires_at,
-                        "auto_renewing": False,
-                        "acknowledged": verified.acknowledged,
+                        "auto_renewing": auto_renewing,
+                        "acknowledged": verified.acknowledged
+                        or bool(existing_sub and existing_sub.acknowledged),
                     },
                 )
-        else:
-            sub_obj, _ = Subscription.objects.update_or_create(
-                purchase_token_hash=token_hash,
-                defaults={
-                    "user": user,
-                    "product_id": verified.product_id or product_id,
-                    "plan_interval": plan_interval,
-                    "latest_order_id": verified.order_id,
-                    "state": sub_state,
-                    "started_at": verified.started_at,
-                    "expires_at": expires_at,
-                    "auto_renewing": auto_renewing,
-                    "acknowledged": verified.acknowledged,
+
+            if existing_order:
+                order = existing_order
+                order.subscription = sub_obj
+                order.submission = attributed_sub or order.submission
+                order.gross_minor = gross_minor
+                order.store_fee_minor = store_fee_minor
+                order.net_minor = net_minor
+                order.currency = currency
+                order.region = verified.region
+                order.state = order_state
+                order.raw_payload = verified.raw_payload
+                order.save()
+                created = False
+            else:
+                order = PlayOrder.objects.create(
+                    user=user,
+                    order_id=verified.order_id,
+                    purchase_token_hash=token_hash,
+                    purchase_type="subscription",
+                    product_id=effective_product_id,
+                    package_name=effective_pkg,
+                    submission=attributed_sub,
+                    subscription=sub_obj,
+                    gross_minor=gross_minor,
+                    store_fee_minor=store_fee_minor,
+                    net_minor=net_minor,
+                    currency=currency,
+                    region=verified.region,
+                    state=order_state,
+                    purchased_at=verified.purchased_at,
+                    raw_payload=verified.raw_payload,
+                )
+                created = True
+
+            if verified.state in ("active", "grace", "canceled"):
+                if not verified.acknowledged and not sub_obj.acknowledged:
+                    pending_ack = (
+                        "subscription",
+                        effective_pkg,
+                        effective_product_id,
+                        purchase_token,
+                        sub_obj.pk,
+                    )
+                finance_entry = sync_play_order(order, submission=attributed_sub)
+            elif verified.state in ("refunded", "revoked"):
+                finance_entry = reverse_play_order(order)
+            else:
+                finance_entry = (
+                    PlayLedgerEntry.objects.filter(order_id=order.order_id)
+                    .order_by("-id")
+                    .first()
+                )
+
+            result_payload = (
+                created,
+                {
+                    "order": serialize_order(order),
+                    "subscription": serialize_subscription(sub_obj),
+                    "entitlement": None,
+                    "finance_entry": serialize_finance_entry(finance_entry),
                 },
             )
+    except IntegrityError as exc:
+        raise Conflict("Concurrent billing update detected, please retry") from exc
 
-        if existing_order:
-            order = existing_order
-            order.subscription = sub_obj
-            order.submission = attributed_sub or order.submission
-            order.gross_minor = gross_minor
-            order.store_fee_minor = store_fee_minor
-            order.net_minor = net_minor
-            order.currency = currency
-            order.region = verified.region
-            order.state = order_state
-            order.raw_payload = verified.raw_payload
-            order.save()
-            created = False
+    if pending_ack is not None:
+        ack_kind, ack_pkg, ack_pid, ack_tok, ack_sub_pk = pending_ack
+        if ack_kind == "one_time":
+            adapter.acknowledge_product(ack_pkg, ack_pid, ack_tok)
         else:
-            order = PlayOrder.objects.create(
-                user=user,
-                order_id=verified.order_id,
-                purchase_token_hash=token_hash,
-                purchase_type="subscription",
-                product_id=verified.product_id or product_id,
-                package_name=effective_pkg,
-                submission=attributed_sub,
-                subscription=sub_obj,
-                gross_minor=gross_minor,
-                store_fee_minor=store_fee_minor,
-                net_minor=net_minor,
-                currency=currency,
-                region=verified.region,
-                state=order_state,
-                purchased_at=verified.purchased_at,
-                raw_payload=verified.raw_payload,
-            )
-            created = True
+            adapter.acknowledge_subscription(ack_pkg, ack_pid, ack_tok)
+            if ack_sub_pk is not None:
+                Subscription.objects.filter(pk=ack_sub_pk).update(acknowledged=True)
+                result_payload[1]["subscription"]["acknowledged"] = True
 
-        if verified.state in ("active", "grace", "canceled"):
-            if not verified.acknowledged and verified.state in ("active", "grace"):
-                adapter.acknowledge_subscription(
-                    effective_pkg, product_id, purchase_token
-                )
-                sub_obj.acknowledged = True
-                sub_obj.save(update_fields=["acknowledged"])
-            finance_entry = sync_play_order(order, submission=attributed_sub)
-        elif verified.state in ("refunded", "revoked"):
-            finance_entry = reverse_play_order(order)
-        else:
-            finance_entry = (
-                PlayLedgerEntry.objects.filter(order_id=order.order_id)
-                .order_by("-id")
-                .first()
-            )
-
-        return created, {
-            "order": serialize_order(order),
-            "subscription": serialize_subscription(sub_obj),
-            "entitlement": None,
-            "finance_entry": serialize_finance_entry(finance_entry),
-        }
+    return result_payload
 
 
 def process_rtdn(request) -> dict:
@@ -693,6 +755,77 @@ def process_rtdn(request) -> dict:
     statuses = []
 
     for event in events:
+        if (
+            event.event_kind != "test"
+            and event.package_name
+            and settings.GOOGLE_PLAY_PACKAGE_NAME
+            and event.package_name != settings.GOOGLE_PLAY_PACKAGE_NAME
+        ):
+            with transaction.atomic():
+                BillingWebhookEvent.objects.update_or_create(
+                    message_id=event.message_id,
+                    defaults={
+                        "event_type": f"{event.event_kind}:{event.notification_type}",
+                        "purchase_token_hash": "",
+                        "status": "ignored",
+                        "payload": event.raw_payload,
+                        "processed_at": now(),
+                    },
+                )
+            statuses.append("ignored")
+            continue
+
+        # Pre-fetch external Google Play verification outside transaction.atomic()
+        prefetched_verified = None
+        token_hash_pre = (
+            hashlib.sha256(event.purchase_token.encode()).hexdigest()
+            if event.purchase_token
+            else ""
+        )
+        if event.event_kind == "one_time":
+            ntype_pre = (
+                int(event.notification_type)
+                if str(event.notification_type).isdigit()
+                else event.notification_type
+            )
+            if ntype_pre == 1 and event.purchase_token:
+                ord_pre = (
+                    PlayOrder.objects.filter(order_id=event.order_id).first()
+                    if event.order_id
+                    else None
+                ) or (
+                    PlayOrder.objects.filter(purchase_token_hash=token_hash_pre)
+                    .order_by("-purchased_at", "-id")
+                    .first()
+                    if token_hash_pre
+                    else None
+                )
+                if ord_pre:
+                    prefetched_verified = adapter.verify_product_purchase(
+                        event.package_name,
+                        event.product_id or ord_pre.product_id,
+                        event.purchase_token,
+                    )
+        elif event.event_kind == "subscription":
+            ntype_pre = (
+                int(event.notification_type)
+                if str(event.notification_type).isdigit()
+                else event.notification_type
+            )
+            if ntype_pre in (1, 2, 4, 7) and event.purchase_token:
+                sub_pre = (
+                    Subscription.objects.filter(purchase_token_hash=token_hash_pre).first()
+                    if token_hash_pre
+                    else None
+                )
+                if sub_pre:
+                    prefetched_verified = adapter.verify_subscription_purchase(
+                        event.package_name,
+                        event.product_id or sub_pre.product_id,
+                        event.purchase_token,
+                    )
+
+        pending_rtdn_ack = None
         with transaction.atomic():
             existing_evt = (
                 BillingWebhookEvent.objects.select_for_update()
@@ -759,10 +892,11 @@ def process_rtdn(request) -> dict:
                 continue
 
             current_time = now()
+            event_status = "processed"
             if event.event_kind == "voided":
                 if order and order.listing_id:
                     WatchFaceEntitlement.objects.filter(
-                        user=order.user, listing=order.listing
+                        user=order.user, listing=order.listing, order=order
                     ).update(active=False, revoked_at=current_time)
                 elif token_hash:
                     WatchFaceEntitlement.objects.filter(
@@ -776,8 +910,9 @@ def process_rtdn(request) -> dict:
                         update_fields=["state", "auto_renewing", "expires_at"]
                     )
                 if order:
-                    order.state = "refunded"
-                    order.save(update_fields=["state"])
+                    if order.state != "revoked":
+                        order.state = "refunded"
+                        order.save(update_fields=["state"])
                     reverse_play_order(order)
             elif event.event_kind == "one_time":
                 ntype = (
@@ -788,21 +923,48 @@ def process_rtdn(request) -> dict:
                 if ntype == 2:  # ONE_TIME_PRODUCT_CANCELED
                     if order and order.listing_id:
                         WatchFaceEntitlement.objects.filter(
-                            user=order.user, listing=order.listing
+                            user=order.user, listing=order.listing, order=order
                         ).update(active=False, revoked_at=current_time)
                     if order:
-                        order.state = "refunded"
-                        order.save(update_fields=["state"])
+                        if order.state != "revoked":
+                            order.state = "refunded"
+                            order.save(update_fields=["state"])
                         reverse_play_order(order)
+                    else:
+                        event_status = "ignored"
                 elif ntype == 1 and order:  # ONE_TIME_PRODUCT_PURCHASED
-                    verified = adapter.verify_product_purchase(
+                    verified = prefetched_verified or adapter.verify_product_purchase(
                         event.package_name,
                         event.product_id or order.product_id,
                         event.purchase_token,
                     )
                     if verified.state == "confirmed":
+                        if verified.gross_minor > 0:
+                            store_fee_minor = (
+                                verified.store_fee_minor
+                                if verified.store_fee_minor is not None
+                                else (
+                                    verified.gross_minor * settings.GOOGLE_PLAY_SERVICE_FEE_BPS
+                                    + 5000
+                                )
+                                // 10000
+                            )
+                            order.gross_minor = verified.gross_minor
+                            order.store_fee_minor = store_fee_minor
+                            order.net_minor = verified.gross_minor - store_fee_minor
+                            order.currency = verified.currency or order.currency
+                        order.raw_payload = verified.raw_payload
                         order.state = "confirmed"
-                        order.save(update_fields=["state"])
+                        order.save(
+                            update_fields=[
+                                "gross_minor",
+                                "store_fee_minor",
+                                "net_minor",
+                                "currency",
+                                "raw_payload",
+                                "state",
+                            ]
+                        )
                         if order.listing_id:
                             WatchFaceEntitlement.objects.update_or_create(
                                 user=order.user,
@@ -817,27 +979,38 @@ def process_rtdn(request) -> dict:
                                 },
                             )
                         sync_play_order(order)
+                        if not verified.acknowledged:
+                            pending_rtdn_ack = (
+                                "one_time",
+                                event.package_name,
+                                verified.product_id or order.product_id,
+                                event.purchase_token,
+                                None,
+                            )
+                else:
+                    event_status = "ignored"
             elif event.event_kind == "subscription" and sub_obj is not None:
                 ntype = (
                     int(event.notification_type)
                     if str(event.notification_type).isdigit()
                     else event.notification_type
                 )
-                if ntype == 3:  # SUBSCRIPTION_CANCELED
+                is_terminal = sub_obj.state in ("revoked", "expired")
+                if ntype == 3 and not is_terminal:  # SUBSCRIPTION_CANCELED
                     sub_obj.state = "canceled"
                     sub_obj.auto_renewing = False
                     sub_obj.save(update_fields=["state", "auto_renewing"])
-                elif ntype == 5:  # SUBSCRIPTION_ON_HOLD
+                elif ntype == 5 and not is_terminal:  # SUBSCRIPTION_ON_HOLD
                     sub_obj.state = "on_hold"
                     sub_obj.auto_renewing = False
                     sub_obj.save(update_fields=["state", "auto_renewing"])
-                elif ntype == 6:  # SUBSCRIPTION_IN_GRACE_PERIOD
+                elif ntype == 6 and not is_terminal:  # SUBSCRIPTION_IN_GRACE_PERIOD
                     sub_obj.state = "grace"
                     sub_obj.save(update_fields=["state"])
-                elif ntype == 10:  # SUBSCRIPTION_PAUSED
+                elif ntype == 10 and not is_terminal:  # SUBSCRIPTION_PAUSED
                     sub_obj.state = "paused"
                     sub_obj.save(update_fields=["state"])
-                elif ntype == 13:  # SUBSCRIPTION_EXPIRED
+                elif ntype == 13 and sub_obj.state != "revoked":  # SUBSCRIPTION_EXPIRED
                     sub_obj.state = "expired"
                     sub_obj.auto_renewing = False
                     sub_obj.expires_at = min(sub_obj.expires_at, current_time)
@@ -856,12 +1029,13 @@ def process_rtdn(request) -> dict:
                         order.save(update_fields=["state"])
                         reverse_play_order(order)
                 elif ntype in (1, 2, 4, 7):  # RECOVERED | RENEWED | PURCHASED | RESTARTED
-                    verified = adapter.verify_subscription_purchase(
+                    verified = prefetched_verified or adapter.verify_subscription_purchase(
                         event.package_name,
                         event.product_id or sub_obj.product_id,
                         event.purchase_token,
                     )
                     new_order_id = event.order_id or verified.order_id
+                    effective_sub_pid = verified.product_id or sub_obj.product_id
                     if verified.state in ("revoked", "refunded"):
                         sub_obj.state = "revoked"
                         sub_obj.auto_renewing = False
@@ -873,6 +1047,8 @@ def process_rtdn(request) -> dict:
                             order.state = verified.state
                             order.save(update_fields=["state"])
                             reverse_play_order(order)
+                    elif sub_obj.state == "revoked":
+                        event_status = "ignored"
                     elif verified.state in ("expired", "on_hold", "paused", "pending"):
                         sub_obj.state = verified.state
                         sub_obj.auto_renewing = (
@@ -891,6 +1067,9 @@ def process_rtdn(request) -> dict:
                     elif verified.state in ("active", "grace", "canceled"):
                         sub_obj.state = verified.state
                         sub_obj.auto_renewing = verified.auto_renewing
+                        sub_obj.product_id = effective_sub_pid
+                        if verified.plan_interval:
+                            sub_obj.plan_interval = verified.plan_interval
                         sub_obj.expires_at = max(
                             sub_obj.expires_at, verified.expires_at
                         )
@@ -900,10 +1079,20 @@ def process_rtdn(request) -> dict:
                             update_fields=[
                                 "state",
                                 "auto_renewing",
+                                "product_id",
+                                "plan_interval",
                                 "expires_at",
                                 "latest_order_id",
                             ]
                         )
+                        if not verified.acknowledged and not sub_obj.acknowledged:
+                            pending_rtdn_ack = (
+                                "subscription",
+                                event.package_name,
+                                effective_sub_pid,
+                                event.purchase_token,
+                                sub_obj.pk,
+                            )
                         if (
                             new_order_id
                             and not PlayOrder.objects.filter(
@@ -911,7 +1100,7 @@ def process_rtdn(request) -> dict:
                             ).exists()
                         ):
                             pp = PlayProduct.objects.filter(
-                                product_id=verified.product_id or sub_obj.product_id,
+                                product_id=effective_sub_pid,
                                 purchase_type="subscription",
                             ).first()
                             if (
@@ -942,39 +1131,53 @@ def process_rtdn(request) -> dict:
                                 )
                                 // 10000
                             )
-                            renewal_order = PlayOrder.objects.create(
-                                user=sub_obj.user,
-                                order_id=new_order_id,
-                                purchase_token_hash=token_hash,
-                                purchase_type="subscription",
-                                product_id=sub_obj.product_id,
-                                package_name=event.package_name,
-                                submission=order.submission if order else None,
-                                subscription=sub_obj,
-                                gross_minor=gross_minor,
-                                store_fee_minor=store_fee,
-                                net_minor=gross_minor - store_fee,
-                                currency=currency,
-                                region=verified.region,
-                                state="confirmed",
-                                purchased_at=event.event_time,
-                                raw_payload=event.raw_payload,
-                            )
-                            sync_play_order(
-                                renewal_order, submission=renewal_order.submission
-                            )
+                            try:
+                                renewal_order = PlayOrder.objects.create(
+                                    user=sub_obj.user,
+                                    order_id=new_order_id,
+                                    purchase_token_hash=token_hash,
+                                    purchase_type="subscription",
+                                    product_id=effective_sub_pid,
+                                    package_name=event.package_name,
+                                    submission=order.submission if order else None,
+                                    subscription=sub_obj,
+                                    gross_minor=gross_minor,
+                                    store_fee_minor=store_fee,
+                                    net_minor=gross_minor - store_fee,
+                                    currency=currency,
+                                    region=verified.region,
+                                    state="confirmed",
+                                    purchased_at=event.event_time,
+                                    raw_payload=event.raw_payload,
+                                )
+                                sync_play_order(
+                                    renewal_order, submission=renewal_order.submission
+                                )
+                            except IntegrityError:
+                                pass
+            elif event.event_kind == "subscription":
+                event_status = "ignored"
 
             BillingWebhookEvent.objects.update_or_create(
                 message_id=event.message_id,
                 defaults={
                     "event_type": f"{event.event_kind}:{event.notification_type}",
                     "purchase_token_hash": token_hash,
-                    "status": "processed",
+                    "status": event_status,
                     "payload": event.raw_payload,
                     "processed_at": now(),
                 },
             )
-            statuses.append("processed")
+            statuses.append(event_status)
+
+        if pending_rtdn_ack is not None:
+            ack_kind, ack_pkg, ack_pid, ack_tok, ack_sub_pk = pending_rtdn_ack
+            if ack_kind == "one_time":
+                adapter.acknowledge_product(ack_pkg, ack_pid, ack_tok)
+            else:
+                adapter.acknowledge_subscription(ack_pkg, ack_pid, ack_tok)
+                if ack_sub_pk is not None:
+                    Subscription.objects.filter(pk=ack_sub_pk).update(acknowledged=True)
 
     overall_status = (
         "deferred" if statuses and all(s == "deferred" for s in statuses) else "processed"

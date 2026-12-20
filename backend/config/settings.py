@@ -216,7 +216,9 @@ class SecretRedactionFilter(logging.Filter):
     def _read_setting_or_env(cls, django_settings, name):
         val = getattr(django_settings, name, None)
         if isinstance(val, str):
-            return val
+            if val:
+                return val
+            return os.environ.get(name, "")
         if val is not None:
             return str(val)
         return os.environ.get(name, "")
@@ -274,7 +276,7 @@ class SecretRedactionFilter(logging.Filter):
             return ()
         values = set()
         for name in cls._SECRET_SETTINGS:
-            val = getattr(django_settings, name, "")
+            val = cls._read_setting_or_env(django_settings, name)
             if isinstance(val, str) and len(val) >= 4:
                 values.add(val)
                 if len(val.strip()) >= 4:
@@ -370,7 +372,7 @@ IMAGE_MODEL = (
 IMAGE_DAILY_LIMIT = int(env("IMAGE_DAILY_LIMIT", "20"))
 
 COMPILER_ENABLED = env("COMPILER_ENABLED", "0") == "1"
-COMPILER_TEST_DOUBLES = env("COMPILER_TEST_DOUBLES", "0") == "1"
+COMPILER_TEST_DOUBLES = DEBUG and env("COMPILER_TEST_DOUBLES", "0") == "1"
 COMPILER_VERSION = env("COMPILER_VERSION", "wff-ciq-phase8-v1")
 COMPILER_TIMEOUT_SECONDS = int(env("COMPILER_TIMEOUT_SECONDS", "90"))
 COMPILER_JAVA_XMX = env("COMPILER_JAVA_XMX", "1024m")
@@ -415,7 +417,7 @@ GARMIN_DEVELOPER_KEY_DER_B64 = env("GARMIN_DEVELOPER_KEY_DER_B64", "")
 
 GOOGLE_PLAY_BILLING_BACKEND = env(
     "GOOGLE_PLAY_BILLING_BACKEND",
-    "local" if (DEBUG or COMPILER_TEST_DOUBLES) else "google_play",
+    "local" if DEBUG else "google_play",
 )
 GOOGLE_PLAY_PACKAGE_NAME = env("GOOGLE_PLAY_PACKAGE_NAME", WEAROS_HOST_PACKAGE)
 GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64 = env("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64", "")
@@ -435,10 +437,10 @@ PUSH_DELIVERY_ENDPOINT = env("PUSH_DELIVERY_ENDPOINT", "")
 PUSH_DELIVERY_API_KEY = env("PUSH_DELIVERY_API_KEY", "")
 PUSH_DELIVERY_BACKEND = env(
     "PUSH_DELIVERY_BACKEND",
-    "local" if (DEBUG or COMPILER_TEST_DOUBLES or not PUSH_DELIVERY_ENDPOINT) else "webhook",
+    "local" if (DEBUG or not PUSH_DELIVERY_ENDPOINT) else "webhook",
 )
 
-MOBILE_AUTH_TEST_DOUBLES = env("MOBILE_AUTH_TEST_DOUBLES", "0") == "1"
+MOBILE_AUTH_TEST_DOUBLES = DEBUG and env("MOBILE_AUTH_TEST_DOUBLES", "0") == "1"
 MOBILE_GOOGLE_CLIENT_IDS = [
     c.strip()
     for c in env("MOBILE_GOOGLE_CLIENT_IDS", env("GOOGLE_CLIENT_ID", "")).split(",")
