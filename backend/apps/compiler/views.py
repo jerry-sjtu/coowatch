@@ -1,26 +1,28 @@
 import re
+import uuid
 
 from django.conf import settings
 from django.db import transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
-from django.utils.timezone import now
 from rest_framework import serializers as s
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
+from apps.accounts.views import audit
 from apps.assets import storage
 from apps.assets.services import MAX_SIZE
 from apps.releases.models import Release
 from apps.releases.views import allowed
 from apps.studio.collaboration import owner
-from apps.studio.design import forbidden_remix, sha, uid, validate_design
+from apps.studio.design import sha, uid
 from apps.studio.models import Revision, Task, Variant
 from config.api import Conflict, membership, validate, write_once
 
 from .garmin import GARMIN_DEVICES, GARMIN_RESOLUTION_BUCKETS
 from .models import Build
+from .services import check_build_licenses, enqueue_catalog_recompilation, revalidate_build
 from .toolchain import detect_toolchains
 from .wearos import sanitize_package_name
 
@@ -34,20 +36,42 @@ class BuildRequest(s.Serializer):
     target_devices = s.ListField(
         child=s.CharField(max_length=48), required=False, max_length=32
     )
+    target_region = s.CharField(
+        max_length=64, required=False, default="GLOBAL", allow_blank=True
+    )
     version_name = s.CharField(max_length=40, required=False, allow_blank=False)
     version_code = s.IntegerField(min_value=1, max_value=2147483647, required=False)
     register_release = s.BooleanField(required=False)
 
 
+class RecompileCatalogRequest(s.Serializer):
+    compiler_version = s.CharField(
+        max_length=64, required=False, allow_blank=True, allow_null=True
+    )
+    project = s.UUIDField(required=False, allow_null=True)
+    dry_run = s.BooleanField(required=False, default=False)
+
+
 def build_info(build):
+    if build.task_id is not None:
+        state = build.task.state
+    elif build.artifact_id and build.finished_at:
+        state = "done"
+    elif build.finished_at or (
+        isinstance(build.diagnostics, dict) and build.diagnostics.get("error")
+    ):
+        state = "failed"
+    else:
+        state = "queued"
     return {
         "id": uid(build),
         "revision": uid(build.revision),
         "platform": build.variant.platform,
-        "state": build.task.state,
+        "state": state,
         "target_format": build.target_format,
         "signing_mode": build.signing_mode,
         "target_devices": build.target_devices,
+        "target_region": build.target_region,
         "package_name": build.package_name,
         "version_name": build.version_name,
         "version_code": build.version_code,
@@ -92,6 +116,7 @@ def _create_build(request, id):
 
     target_format = data["target_format"]
     signing_mode = data["signing_mode"]
+    target_region = (data.get("target_region") or "GLOBAL").strip() or "GLOBAL"
     if variant.platform not in ("wearos", "garmin"):
         raise s.ValidationError("Cloud compilation only supports Wear OS or Garmin")
     if target_format.startswith("garmin") and "garmin" not in settings.PILOT_ENABLED:
@@ -151,29 +176,17 @@ def _create_build(request, id):
     def create():
         if member.project.frozen:
             raise Conflict("Project is frozen due to an open dispute")
-        validate_design(variant, revision.cff)
-        if forbidden_remix(revision):
-            raise s.ValidationError("Contains unpermitted remixed asset")
-        current_time = now()
-        for ref in revision.reference_set.select_related("asset__license"):
-            asset = ref.asset
-            if asset.state != "ready":
-                raise s.ValidationError(f"Asset for layer '{ref.layer}' is not ready")
-            if not hasattr(asset, "license"):
-                raise s.ValidationError(
-                    f"Asset for layer '{ref.layer}' has no registered license"
-                )
-            if asset.license.expires and asset.license.expires <= current_time:
-                raise s.ValidationError(
-                    f"Asset license for layer '{ref.layer}' has expired"
-                )
-            if (
-                signing_mode in ("platform_store", "platform_push")
-                and not asset.license.commercial
-            ):
-                raise s.ValidationError(
-                    f"Asset for layer '{ref.layer}' is not licensed for commercial platform builds"
-                )
+        _, license_errors = check_build_licenses(
+            variant,
+            revision,
+            signing_mode,
+            target_region=target_region,
+            check_region=True,
+        )
+        if license_errors:
+            raise s.ValidationError(
+                license_errors[0] if len(license_errors) == 1 else license_errors
+            )
         if register_release and (
             Release.objects.filter(
                 project=member.project, platform=variant.platform, version=version_name
@@ -196,6 +209,7 @@ def _create_build(request, id):
                 "revision": uid(revision),
                 "target_format": target_format,
                 "signing_mode": signing_mode,
+                "target_region": target_region,
                 "version_name": version_name,
                 "version_code": version_code,
             },
@@ -209,6 +223,7 @@ def _create_build(request, id):
             target_format=target_format,
             signing_mode=signing_mode,
             target_devices=target_devices,
+            target_region=target_region,
             package_name=package_name,
             version_name=version_name,
             version_code=version_code,
@@ -246,6 +261,11 @@ def download(request, id):
         raise PermissionDenied("Only the project owner can download platform-signed builds")
     if not build.artifact_id or build.artifact.state != "ready":
         raise Http404
+    _, license_errors = revalidate_build(build, region=build.target_region or "GLOBAL")
+    if license_errors:
+        raise Conflict(
+            license_errors[0] if len(license_errors) == 1 else "Build license is no longer valid"
+        )
     data = storage.read(build.artifact.object_key, MAX_SIZE)
     if sha(data) != build.artifact.digest:
         raise Conflict("File verification failed")
@@ -278,3 +298,50 @@ def devices(request):
             "toolchains": detect_toolchains(),
         }
     )
+
+
+@api_view(["GET", "POST"])
+def recompile_catalog(request):
+    if not (
+        request.user.is_staff
+        and request.user.has_perm("catalog.verify_submission")
+    ):
+        raise PermissionDenied()
+
+    if request.method == "GET":
+        compiler_version = request.query_params.get("compiler_version") or None
+        if compiler_version is not None:
+            compiler_version = compiler_version.strip() or None
+            if compiler_version and (
+                len(compiler_version) > 64
+                or not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", compiler_version)
+            ):
+                raise s.ValidationError("Invalid compiler_version")
+        raw_project = request.query_params.get("project")
+        project_id = None
+        if raw_project:
+            try:
+                project_id = uuid.UUID(raw_project)
+            except (ValueError, AttributeError, TypeError):
+                raise s.ValidationError("Invalid project UUID")
+        summary = enqueue_catalog_recompilation(
+            target_version=compiler_version,
+            project_id=project_id,
+            dry_run=True,
+            actor=request.user,
+        )
+        return Response(summary, 200)
+
+    data = validate(RecompileCatalogRequest, request)
+    target_version = (data.get("compiler_version") or "").strip() or None
+    if target_version and not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", target_version):
+        raise s.ValidationError("Invalid compiler_version")
+    summary = enqueue_catalog_recompilation(
+        target_version=target_version,
+        project_id=data.get("project"),
+        dry_run=bool(data.get("dry_run", False)),
+        actor=request.user,
+    )
+    if not summary["dry_run"]:
+        audit(request, "compiler.recompile_catalog", summary["target_version"])
+    return Response(summary, 200 if summary["dry_run"] else 202)

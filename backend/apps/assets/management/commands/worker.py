@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, connections
 
+from apps.ai_push.services import work_ai_push
 from apps.assets.services import process_one
 from apps.studio.jobs import work
 
@@ -15,6 +16,10 @@ QUEUES = {
     "generation": partial(work, ("preview", "upscale")),
     "checks": partial(work, ("check",)),
     "compile": partial(work, ("compile",)),
+    "ai_push": work_ai_push,
+}
+COMPOSITE_QUEUES = {
+    "compiler": ("compile", "ai_push"),
 }
 
 
@@ -44,7 +49,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true")
-        parser.add_argument("--queue", choices=["all", *QUEUES], default="all")
+        parser.add_argument(
+            "--queue", choices=["all", *QUEUES, *COMPOSITE_QUEUES], default="all"
+        )
 
     def handle(self, once, queue, **kwargs):
         stop = Event()
@@ -56,13 +63,18 @@ class Command(BaseCommand):
 
                 for sig in (signal.SIGTERM, signal.SIGINT):
                     previous[sig] = signal.signal(sig, shutdown)
-            if queue != "all":
+            if queue in COMPOSITE_QUEUES:
+                selected = [
+                    QUEUES[name] for name in COMPOSITE_QUEUES[queue] if name in QUEUES
+                ]
+            elif queue != "all":
                 return consume(QUEUES[queue], once, stop)
-            selected = [
-                take
-                for name, take in QUEUES.items()
-                if name != "compile" or settings.COMPILER_ENABLED
-            ]
+            else:
+                selected = [
+                    take
+                    for name, take in QUEUES.items()
+                    if name not in ("compile", "ai_push") or settings.COMPILER_ENABLED
+                ]
             with ThreadPoolExecutor(max_workers=len(selected)) as pool:
                 tasks = [pool.submit(consume, take, once, stop) for take in selected]
                 try:

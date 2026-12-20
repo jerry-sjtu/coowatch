@@ -116,3 +116,55 @@ class SettlementEvent(Entry):
     amount = m.PositiveBigIntegerField()
     state = m.CharField(max_length=12)
     reason = m.CharField(max_length=300, blank=True)
+
+
+class PlayLedgerEntry(Entry):
+    order_id = m.CharField(max_length=128)
+    entry_type = m.CharField(max_length=16)  # sale | refund
+    purchase_type = m.CharField(max_length=16)  # subscription | one_time
+    submission = m.ForeignKey(
+        "catalog.Submission", null=True, blank=True, on_delete=m.PROTECT
+    )
+    period = m.CharField(max_length=7, db_index=True)
+    currency = m.CharField(max_length=3)
+    gross_minor = m.BigIntegerField()
+    store_fee_minor = m.BigIntegerField()
+    net_minor = m.BigIntegerField()
+    platform_fee_minor = m.BigIntegerField(default=0)
+    creator_pool_minor = m.BigIntegerField(default=0)
+    pool_settled = m.BooleanField(default=False)
+    snapshot_digest = m.CharField(max_length=64, blank=True)
+    purchased_at = m.DateTimeField()
+    original = m.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        related_name="reversals",
+        on_delete=m.PROTECT,
+    )
+
+    class Meta:
+        unique_together = (("order_id", "entry_type"),)
+
+
+class PlaySplit(Entry):
+    entry = m.ForeignKey(
+        PlayLedgerEntry, on_delete=m.PROTECT, related_name="splits"
+    )
+    submission = m.ForeignKey(
+        "catalog.Submission", null=True, blank=True, on_delete=m.PROTECT
+    )
+    party = m.CharField(max_length=36, db_index=True)
+    split_key = m.CharField(max_length=80)
+    bps = m.PositiveIntegerField(default=0)
+    amount = m.BigIntegerField()
+    original = m.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        related_name="reversals",
+        on_delete=m.PROTECT,
+    )
+
+    class Meta:
+        unique_together = (("entry", "split_key"),)

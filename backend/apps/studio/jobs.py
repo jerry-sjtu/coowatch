@@ -217,6 +217,25 @@ class Rejected(Exception):
     """Definite rejection before processing."""
 
 
+_NO_REVIEW_KINDS = ("check", "compile", "ai_push")
+
+
+def _mark_ai_push_failed(task, error_code):
+    from django.apps import apps
+
+    if not apps.is_installed("apps.ai_push"):
+        return
+    try:
+        ai_push_job = apps.get_model("ai_push", "AiPushJob")
+    except LookupError:
+        return
+    ai_push_job.objects.filter(task=task, finished_at__isnull=True).update(
+        status="failed",
+        error_code=error_code,
+        finished_at=now(),
+    )
+
+
 @transaction.atomic
 def claim(kinds=None):
     queue = Task.objects.select_for_update(skip_locked=True)
@@ -230,9 +249,9 @@ def claim(kinds=None):
     if not job:
         return
     if job.state == "running" and (
-        job.kind not in ("check", "compile") or job.attempts >= 3
+        job.kind not in _NO_REVIEW_KINDS or job.attempts >= 3
     ):
-        job.state = "review" if job.kind not in ("check", "compile") else "failed"
+        job.state = "review" if job.kind not in _NO_REVIEW_KINDS else "failed"
         job.lease = None
         job.save()
         if job.kind == "compile" and job.state == "failed":
@@ -241,6 +260,8 @@ def claim(kinds=None):
             Build.objects.filter(task=job, finished_at__isnull=True).update(
                 finished_at=now(), diagnostics={"error": "compile_lease_expired"}
             )
+        elif job.kind == "ai_push" and job.state == "failed":
+            _mark_ai_push_failed(job, "ai_push_lease_expired")
         return
     job.lease = uuid.uuid4()
     job.attempts += 1
@@ -289,6 +310,13 @@ def publish(job, state, result, files):
                 else "compile_failed"
             },
         )
+    elif current.kind == "ai_push" and state != "done":
+        _mark_ai_push_failed(
+            current,
+            result.get("error", "ai_push_failed")
+            if isinstance(result, dict)
+            else "ai_push_failed",
+        )
     return True
 
 
@@ -312,6 +340,14 @@ def work(kinds=None):
                 state, result = outcome
             elif isinstance(outcome, dict):
                 result = outcome
+        elif job.kind == "ai_push":
+            from apps.ai_push import services as ai_push_services
+
+            outcome = ai_push_services.execute_ai_push_task(job)
+            if isinstance(outcome, tuple) and len(outcome) == 2:
+                state, result = outcome
+            elif isinstance(outcome, dict):
+                result = outcome
         else:
             for kind, data in images(job):
                 key = f"private/{job.public_id.hex}/{uuid.uuid4().hex}"
@@ -323,10 +359,10 @@ def work(kinds=None):
         log.warning("Studio task %s failed (%s)", job.public_id, type(exc).__name__)
         state = (
             "review"
-            if settings.IMAGE_GATEWAY and job.kind not in ("check", "compile")
+            if settings.IMAGE_GATEWAY and job.kind not in _NO_REVIEW_KINDS
             else "failed"
         )
-        if job.kind == "compile":
+        if job.kind in ("compile", "ai_push"):
             result = {"error": type(exc).__name__}
     published = publish(job, state, result, files)
     if not published or state != "done":

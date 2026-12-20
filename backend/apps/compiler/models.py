@@ -19,13 +19,18 @@ class Build(Record):
     variant = models.ForeignKey("studio.Variant", on_delete=models.PROTECT)
     revision = models.ForeignKey("studio.Revision", on_delete=models.PROTECT)
     task = models.OneToOneField(
-        "studio.Task", on_delete=models.PROTECT, related_name="build"
+        "studio.Task",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="build",
     )
     target_format = models.CharField(max_length=24, choices=FORMAT_CHOICES)
     signing_mode = models.CharField(
         max_length=16, choices=SIGNING_CHOICES, default="debug"
     )
     target_devices = models.JSONField(default=list)
+    target_region = models.CharField(max_length=64, default="GLOBAL")
     artifact = models.ForeignKey(
         "assets.Asset", null=True, blank=True, on_delete=models.PROTECT
     )
@@ -38,5 +43,5 @@ class Build(Record):
     register_release = models.BooleanField(default=False)
     validation_token = models.TextField(blank=True)
     diagnostics = models.JSONField(default=dict)
-    compiler_version = models.CharField(max_length=64, blank=True)
+    compiler_version = models.CharField(max_length=64, blank=True, db_index=True)
     finished_at = models.DateTimeField(null=True, blank=True)

@@ -47,3 +47,15 @@ class Audit(models.Model):
     action = models.CharField(max_length=64)
     target = models.CharField(max_length=128)
     request_id = models.UUIDField()
+
+
+class MemberToken(models.Model):
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name="member_tokens"
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    device_id = models.CharField(max_length=128, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    revoked = models.BooleanField(default=False)
