@@ -189,7 +189,7 @@ const appleProjection = computed(() =>
 
     <div class="multi-grid">
       <article class="panel multi-card">
-        <div class="row">
+        <div class="row multi-card-head">
           <strong>Wear OS</strong>
           <small>450 × 450 · WFF v2</small>
         </div>
@@ -205,16 +205,18 @@ const appleProjection = computed(() =>
             />
           </div>
         </div>
-        <div v-if="wearosProjection.warnings.length" class="multi-warnings">
-          <small v-for="(w, i) in wearosProjection.warnings" :key="'wo-' + i">
-            • {{ w }}
-          </small>
+        <div class="multi-card-foot">
+          <div v-if="wearosProjection.warnings.length" class="multi-warnings">
+            <small v-for="(w, i) in wearosProjection.warnings" :key="'wo-' + i">
+              • {{ w }}
+            </small>
+          </div>
+          <small v-else class="multi-ok">All active layers supported on Wear OS.</small>
         </div>
-        <small v-else class="multi-ok">All active layers supported on Wear OS.</small>
       </article>
 
       <article class="panel multi-card">
-        <div class="row">
+        <div class="row multi-card-head">
           <strong>Garmin</strong>
           <small>
             {{
@@ -223,30 +225,6 @@ const appleProjection = computed(() =>
                 : `${activeGarminProfile.resolution} × ${activeGarminProfile.resolution} · MIP ${effectiveMipColors}-color`
             }}
           </small>
-        </div>
-        <div class="mip-controls">
-          <label>
-            Device / Bucket
-            <select v-model="selectedBucket" aria-label="Garmin device bucket">
-              <option v-for="p in GARMIN_PROFILES" :key="p.id" :value="p.id">
-                {{ p.label }}
-              </option>
-            </select>
-          </label>
-          <div v-if="activeGarminProfile.screen === 'mip'" class="pair">
-            <label>
-              MIP Palette
-              <select v-model="paletteOverride" aria-label="Garmin MIP palette">
-                <option value="auto">Device Default ({{ activeGarminProfile.colors }} colors)</option>
-                <option value="64">64-Color MIP</option>
-                <option value="16">16-Color Low-Mem</option>
-              </select>
-            </label>
-            <label class="check">
-              <input type="checkbox" v-model="mipDither" />
-              Dithering
-            </label>
-          </div>
         </div>
         <div class="multi-watch">
           <div class="device round" :class="{ unmask: !mask }">
@@ -268,16 +246,42 @@ const appleProjection = computed(() =>
             />
           </div>
         </div>
-        <div v-if="garminProjection.warnings.length" class="multi-warnings">
-          <small v-for="(w, i) in garminProjection.warnings" :key="'gm-' + i">
-            • {{ w }}
-          </small>
+        <div class="multi-card-foot">
+          <div class="mip-controls">
+            <label>
+              Device / Bucket
+              <select v-model="selectedBucket" aria-label="Garmin device bucket">
+                <option v-for="p in GARMIN_PROFILES" :key="p.id" :value="p.id">
+                  {{ p.label }}
+                </option>
+              </select>
+            </label>
+            <div v-if="activeGarminProfile.screen === 'mip'" class="pair">
+              <label>
+                MIP Palette
+                <select v-model="paletteOverride" aria-label="Garmin MIP palette">
+                  <option value="auto">Device Default ({{ activeGarminProfile.colors }} colors)</option>
+                  <option value="64">64-Color MIP</option>
+                  <option value="16">16-Color Low-Mem</option>
+                </select>
+              </label>
+              <label class="check">
+                <input type="checkbox" v-model="mipDither" />
+                Dithering
+              </label>
+            </div>
+          </div>
+          <div v-if="garminProjection.warnings.length" class="multi-warnings">
+            <small v-for="(w, i) in garminProjection.warnings" :key="'gm-' + i">
+              • {{ w }}
+            </small>
+          </div>
+          <small v-else class="multi-ok">All active layers supported on Garmin.</small>
         </div>
-        <small v-else class="multi-ok">All active layers supported on Garmin.</small>
       </article>
 
       <article class="panel multi-card">
-        <div class="row">
+        <div class="row multi-card-head">
           <strong>Huawei</strong>
           <small>466 × 466 · CFF v1</small>
         </div>
@@ -293,19 +297,21 @@ const appleProjection = computed(() =>
             />
           </div>
         </div>
-        <small v-if="aod" class="multi-warnings">
-          • Huawei CFF v1 preview ignores AOD mode (no AOD config).
-        </small>
-        <div v-if="huaweiProjection.warnings.length" class="multi-warnings">
-          <small v-for="(w, i) in huaweiProjection.warnings" :key="'hw-' + i">
-            • {{ w }}
+        <div class="multi-card-foot">
+          <small v-if="aod" class="multi-warnings">
+            • Huawei CFF v1 preview ignores AOD mode (no AOD config).
           </small>
+          <div v-if="huaweiProjection.warnings.length" class="multi-warnings">
+            <small v-for="(w, i) in huaweiProjection.warnings" :key="'hw-' + i">
+              • {{ w }}
+            </small>
+          </div>
+          <small v-else-if="!aod" class="multi-ok">All active layers supported on Huawei.</small>
         </div>
-        <small v-else-if="!aod" class="multi-ok">All active layers supported on Huawei.</small>
       </article>
 
       <article class="panel multi-card">
-        <div class="row">
+        <div class="row multi-card-head">
           <strong>Apple Watch</strong>
           <small>396 × 484 · Photos CFF v1</small>
         </div>
@@ -321,15 +327,17 @@ const appleProjection = computed(() =>
             />
           </div>
         </div>
-        <small v-if="aod" class="multi-warnings">
-          • Apple Photos CFF v1 preview ignores AOD mode (no AOD config).
-        </small>
-        <div v-if="appleProjection.warnings.length" class="multi-warnings">
-          <small v-for="(w, i) in appleProjection.warnings" :key="'ap-' + i">
-            • {{ w }}
+        <div class="multi-card-foot">
+          <small v-if="aod" class="multi-warnings">
+            • Apple Photos CFF v1 preview ignores AOD mode (no AOD config).
           </small>
+          <div v-if="appleProjection.warnings.length" class="multi-warnings">
+            <small v-for="(w, i) in appleProjection.warnings" :key="'ap-' + i">
+              • {{ w }}
+            </small>
+          </div>
+          <small v-else-if="!aod" class="multi-ok">All active layers supported on Apple Watch.</small>
         </div>
-        <small v-else-if="!aod" class="multi-ok">All active layers supported on Apple Watch.</small>
       </article>
     </div>
   </section>

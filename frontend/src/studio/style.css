@@ -439,35 +439,47 @@ main.studio-shell {
 .multi-preview {
   container: multi-preview / inline-size;
 }
+.multi-controls {
+  align-items: center;
+}
+.multi-controls select {
+  width: auto;
+}
 .multi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 .multi-card {
   margin: 0;
+  grid-row: span 3;
   display: grid;
-  gap: 12px;
+  grid-template-rows: auto auto 1fr;
+  grid-template-rows: subgrid;
+  row-gap: 12px;
+}
+.multi-card-head {
+  align-items: baseline;
+}
+.multi-card-foot {
+  display: grid;
+  gap: 10px;
   align-content: start;
 }
 .multi-watch {
   display: grid;
   place-items: center;
-  padding: 12px;
+  padding: 18px;
   background: #edf2f8;
   border-radius: 14px;
 }
 .multi-watch .device {
-  width: 100%;
-  max-width: 240px;
+  padding: 7px;
+  width: min(100%, 300px);
+  max-width: none;
 }
 .multi-watch .device:not(.round) {
-  max-width: 196px;
-}
-@container multi-preview (inline-size < 1040px) {
-  .multi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  width: min(81.82%, 248px);
 }
 @container multi-preview (inline-size < 640px) {
   .multi-grid {
