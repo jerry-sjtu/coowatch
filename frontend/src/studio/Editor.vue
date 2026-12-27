@@ -102,6 +102,10 @@ const active = ref("clock"),
   aod = ref(false),
   zoom = ref(100);
 const isV2 = computed(() => draft.value?.cff.schemaVersion === 2);
+const canAddRichLayers = computed(() => isV2.value && !apple);
+const canEditAod = computed(
+  () => isV2.value && !apple && Boolean(draft.value?.cff.aod),
+);
 const maxLayers = computed(() => (isV2.value ? 16 : 12));
 const builds = ref<Build[]>([]);
 const building = ref(false);
@@ -329,7 +333,7 @@ function updateAod(
   key: "enabled" | "maxOnPixelRatio" | "dimColor" | "pixelShift",
   val: unknown,
 ) {
-  if (!draft.value) return;
+  if (!draft.value || apple) return;
   edit(() => {
     draft.value!.cff.aod ??= {
       enabled: true,
@@ -384,7 +388,7 @@ function addLayer(
     | "complication"
     | "animation",
 ) {
-  if (!draft.value || !isV2.value) return;
+  if (!draft.value || !canAddRichLayers.value) return;
   if (draft.value.cff.layers.length >= maxLayers.value) {
     error.value = `Maximum ${maxLayers.value} layers supported`;
     return;
@@ -499,6 +503,41 @@ function addLayer(
     draft.value!.cff.layers.push(presets[kind]);
     active.value = id;
   });
+}
+function upgradeToV2() {
+  if (!draft.value || isV2.value) return;
+  edit(() => {
+    const cff = draft.value!.cff;
+    cff.schemaVersion = 2;
+    if (apple) {
+      cff.aod = { enabled: false };
+      for (const l of cff.layers) {
+        delete l.aodVisible;
+        delete l.aodStyle;
+        delete l.aodColor;
+      }
+      return;
+    }
+    cff.aod = {
+      enabled: true,
+      maxOnPixelRatio: 0.1,
+      dimColor: "#8A8A8A",
+      pixelShift: true,
+    };
+    for (const l of cff.layers) {
+      if (l.type === "image") {
+        l.aodVisible ??= false;
+        l.aodStyle ??= "hide";
+      } else if (l.type === "time") {
+        l.aodVisible ??= true;
+        l.aodStyle ??= "outline";
+      } else if (l.type === "date") {
+        l.aodVisible ??= true;
+        l.aodStyle ??= "keep";
+      }
+    }
+  });
+  notice.value = "Upgraded draft to CFF v2";
 }
 const expressionValidation = computed(() => {
   const expr = layer.value?.expression;
@@ -656,10 +695,12 @@ function copyOther() {
     const copiedImages = clone(
       other.cff.layers.filter((l) => l.type === "image"),
     ).map((img) => {
-      if (d.schemaVersion === 1) {
+      if (d.schemaVersion === 1 || apple) {
         delete img.aodVisible;
         delete img.aodStyle;
         delete img.aodColor;
+      }
+      if (d.schemaVersion === 1) {
         img.fit = "cover";
       }
       return img;
@@ -902,7 +943,15 @@ defineExpose({ triggerRefresh });
             Reuse {{ platformLabel(data.other.cff.target) }} Background
           </button>
           <h3>Layers ({{ draft.cff.layers.length }} / {{ maxLayers }})</h3>
-          <div v-if="isV2" class="chips">
+          <button
+            v-if="!isV2"
+            class="primary"
+            :disabled="busy || conflict"
+            @click="upgradeToV2"
+          >
+            Upgrade Draft to CFF v2
+          </button>
+          <div v-if="canAddRichLayers" class="chips">
             <button
               v-for="[kind, lbl] in [
                 ['time', '+ Time'],
@@ -930,7 +979,7 @@ defineExpose({ triggerRefresh });
             <span>{{ layerIcon(l.type) }} {{ layerName(l) }}</span>
             <small>{{ l.locked ? "Locked" : l.id.slice(0, 10) }}</small>
           </button>
-          <template v-if="isV2 && draft.cff.aod">
+          <template v-if="canEditAod && draft.cff.aod">
             <h3>AOD Policy</h3>
             <label class="check"
               ><input
@@ -981,7 +1030,7 @@ defineExpose({ triggerRefresh });
               ↶ Undo</button
             ><button @click="mask = !mask" :aria-pressed="mask">Mask</button
             ><button @click="dim = !dim" :aria-pressed="dim">Dim</button
-            ><button @click="aod = !aod" :aria-pressed="aod">AOD</button>
+            ><button v-if="!apple" @click="aod = !aod" :aria-pressed="aod">AOD</button>
           </nav>
           <div class="surface">
             <div
@@ -996,7 +1045,7 @@ defineExpose({ triggerRefresh });
                 :selected="active"
                 :dim="dim"
                 :mask="mask"
-                :aod="aod"
+                :aod="apple ? false : aod"
                 editable
                 @select="active = $event"
                 @move="move"
@@ -1008,7 +1057,7 @@ defineExpose({ triggerRefresh });
               <option>08:08</option>
               <option>11:11</option>
               <option>23:59</option>
-              <option v-if="isV2">08:08:35</option>
+              <option v-if="canAddRichLayers">08:08:35</option>
             </select>
             <select aria-label="Date preview" v-model="day">
               <option>28</option>
@@ -1143,7 +1192,7 @@ defineExpose({ triggerRefresh });
               <template
                 v-else-if="layer.type === 'time' || layer.type === 'date'"
               >
-                <label v-if="isV2"
+                <label v-if="isV2 && !apple"
                   >Format<select
                     :value="layer.format || (layer.type === 'time' ? 'HH:mm' : 'dd')"
                     @change="update('format', value($event))"
@@ -1599,7 +1648,7 @@ defineExpose({ triggerRefresh });
                   >{{ expressionValidation.error }}</small
                 >
               </template>
-              <template v-if="isV2">
+              <template v-if="canEditAod">
                 <div class="pair">
                   <label class="check"
                     ><input
@@ -1642,12 +1691,18 @@ defineExpose({ triggerRefresh });
                       @input="update('aodColor', value($event))"
                   /></label>
                 </div>
-                <nav v-if="layer.type !== 'image' && !(apple && layer.id === 'clock')">
-                  <button @click="shift(1)">Move Up</button
-                  ><button @click="shift(-1)">Move Down</button
-                  ><button @click="removeLayer(active)">Remove</button>
-                </nav>
               </template>
+              <nav
+                v-if="
+                  canAddRichLayers &&
+                  layer.type !== 'image' &&
+                  !(apple && layer.id === 'clock')
+                "
+              >
+                <button @click="shift(1)">Move Up</button
+                ><button @click="shift(-1)">Move Down</button
+                ><button @click="removeLayer(active)">Remove</button>
+              </nav>
             </fieldset>
           </template>
           <h3>Commit Version</h3>

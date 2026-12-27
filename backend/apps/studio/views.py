@@ -330,7 +330,25 @@ def _write_huawei_export(z, r, project, entries, asset_map, preview_img, warning
     ET.SubElement(info_el, "height").text = str(h)
     z.writestr("huawei/watchface/watch_face_info.xml", _xml_bytes(info_el))
 
-    cfg = ET.Element("WatchFaceConfig", {"width": str(w), "height": str(h)})
+    cfg = ET.Element(
+        "WatchFaceConfig",
+        {
+            "width": str(w),
+            "height": str(h),
+            "schemaVersion": str(r.cff.get("schemaVersion", 1)),
+        },
+    )
+    aod_cfg = r.cff.get("aod")
+    if isinstance(aod_cfg, dict):
+        aod_attrs = {"enabled": "true" if aod_cfg.get("enabled") else "false"}
+        if "maxOnPixelRatio" in aod_cfg:
+            aod_attrs["maxOnPixelRatio"] = str(aod_cfg["maxOnPixelRatio"])
+        if "dimColor" in aod_cfg:
+            aod_attrs["dimColor"] = _sanitize_xml_text(aod_cfg["dimColor"])
+        if "pixelShift" in aod_cfg:
+            aod_attrs["pixelShift"] = "true" if aod_cfg["pixelShift"] else "false"
+        ET.SubElement(cfg, "AOD", aod_attrs)
+
     for layer in r.cff.get("layers", []):
         ltype = _sanitize_xml_text(layer["type"])
         lid = _sanitize_xml_text(layer["id"])
@@ -343,8 +361,16 @@ def _write_huawei_export(z, r, project, entries, asset_map, preview_img, warning
             "width": str(max(1, round(right - left))),
             "height": str(max(1, round(bottom - top))),
         }
+        if "aodVisible" in layer:
+            attrs["aodVisible"] = "true" if layer["aodVisible"] else "false"
+        if "aodStyle" in layer:
+            attrs["aodStyle"] = _sanitize_xml_text(layer["aodStyle"])
+        if "aodColor" in layer:
+            attrs["aodColor"] = _sanitize_xml_text(layer["aodColor"])
+
         if ltype == "image":
             attrs["res"] = f"res/{lid}.png"
+            attrs["fit"] = _sanitize_xml_text(layer.get("fit", "cover"))
             z.writestr(
                 f"huawei/watchface/res/{lid}.png",
                 _cropped_layer_png(asset_map[layer["id"]], layer, w, h),
@@ -354,6 +380,75 @@ def _write_huawei_export(z, r, project, entries, asset_map, preview_img, warning
                 layer.get("format", "HH:mm" if ltype == "time" else "dd")
             )
             attrs["color"] = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+            if "font" in layer:
+                attrs["font"] = _sanitize_xml_text(layer["font"])
+        elif ltype == "hand":
+            attrs["unit"] = _sanitize_xml_text(layer.get("unit", "hour"))
+            attrs["length"] = str(layer.get("length", 0.3))
+            attrs["widthRatio"] = str(layer.get("width", 0.02))
+            attrs["color"] = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+            if "pivotRadius" in layer:
+                attrs["pivotRadius"] = str(layer["pivotRadius"])
+        elif ltype == "metric":
+            attrs["binding"] = _sanitize_xml_text(layer.get("binding", "battery_pct"))
+            attrs["color"] = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+            if "font" in layer:
+                attrs["font"] = _sanitize_xml_text(layer["font"])
+            if "template" in layer:
+                attrs["template"] = _sanitize_xml_text(layer["template"])
+            if "fallback" in layer:
+                attrs["fallback"] = _sanitize_xml_text(layer["fallback"])
+            if "expression" in layer:
+                attrs["expression"] = _sanitize_xml_text(layer["expression"])
+        elif ltype == "arc":
+            attrs["binding"] = _sanitize_xml_text(layer.get("binding", "battery_pct"))
+            attrs["radius"] = str(layer.get("radius", 0.45))
+            attrs["stroke"] = str(layer.get("stroke", 0.025))
+            attrs["startAngle"] = str(layer.get("startAngle", -135))
+            attrs["sweepAngle"] = str(layer.get("sweepAngle", 270))
+            attrs["color"] = _sanitize_xml_text(layer.get("color", "#4ADE80"))
+            if "trackColor" in layer:
+                attrs["trackColor"] = _sanitize_xml_text(layer["trackColor"])
+            if "goal" in layer:
+                attrs["goal"] = str(layer["goal"])
+            if "fallback" in layer:
+                attrs["fallback"] = _sanitize_xml_text(layer["fallback"])
+            if "expression" in layer:
+                attrs["expression"] = _sanitize_xml_text(layer["expression"])
+        elif ltype == "complication":
+            attrs["slotType"] = _sanitize_xml_text(layer.get("slotType", "SHORT_TEXT"))
+            if "slotId" in layer:
+                attrs["slotId"] = str(layer["slotId"])
+            if "supportedTypes" in layer:
+                attrs["supportedTypes"] = _sanitize_xml_text(
+                    ",".join(layer["supportedTypes"])
+                )
+            if "defaultProvider" in layer:
+                attrs["defaultProvider"] = _sanitize_xml_text(layer["defaultProvider"])
+            attrs["color"] = _sanitize_xml_text(layer.get("color", "#FFFFFF"))
+            if "backgroundColor" in layer:
+                attrs["backgroundColor"] = _sanitize_xml_text(layer["backgroundColor"])
+            if "label" in layer:
+                attrs["label"] = _sanitize_xml_text(layer["label"])
+        elif ltype == "animation":
+            attrs["fps"] = str(layer.get("fps", 4))
+            attrs["loop"] = "true" if layer.get("loop", True) else "false"
+            attrs["fit"] = _sanitize_xml_text(layer.get("fit", "contain"))
+            frame_paths = []
+            for idx in range(len(layer.get("frames", []))):
+                ref_key = f"{layer['id']}#{idx}"
+                frame_rel = f"res/{lid}_f{idx}.png"
+                frame_paths.append(frame_rel)
+                z.writestr(
+                    f"huawei/watchface/{frame_rel}",
+                    _cropped_layer_png(
+                        asset_map[ref_key],
+                        {**layer, "crop": [0, 0, 1, 1], "fit": layer.get("fit", "contain")},
+                        w,
+                        h,
+                    ),
+                )
+            attrs["frames"] = ",".join(frame_paths)
         ET.SubElement(cfg, "Layer", attrs)
     z.writestr("huawei/watchface/watch_face_config.xml", _xml_bytes(cfg))
 
@@ -367,6 +462,7 @@ def _write_huawei_export(z, r, project, entries, asset_map, preview_img, warning
         f"- Revision: v{r.seq} (`{uid(r)}`)",
         f"- Digest: `{r.digest}`",
         f"- Target Resolution: `{w}x{h}` (Round)",
+        f"- CFF Schema Version: `v{r.cff.get('schemaVersion', 1)}`",
         f"- Commercial Asset Licenses Verified: {len(entries)} asset(s)",
         "",
         "## Steps for Huawei Theme Studio / AppGallery",
@@ -394,6 +490,7 @@ def _write_apple_export(z, r, project, entries, asset_map, preview_img, warnings
                     "resource": f"resources/{layer['id']}.png",
                     "anchor": layer["anchor"],
                     "size": layer.get("size", 1.0),
+                    "fit": layer.get("fit", "cover"),
                     "crop": layer.get("crop", [0, 0, 1, 1]),
                 }
             )
@@ -425,6 +522,7 @@ def _write_apple_export(z, r, project, entries, asset_map, preview_img, warnings
                 "project": project.name,
                 "platform": "apple",
                 "target": GEOMETRY["apple"]["target"],
+                "schemaVersion": r.cff.get("schemaVersion", 1),
                 "revision": uid(r),
                 "seq": r.seq,
                 "digest": r.digest,
@@ -745,18 +843,22 @@ def _prepare_sync(project, target_variant, platform, source_platform, choices, u
 
     if platform == "apple":
         apple_clock = copy.deepcopy(GEOMETRY["appleClock"])
-        merged_layers = [
-            l for l in merged_cff["layers"] if l["id"] != apple_clock["id"]
-        ]
+        merged_layers = []
+        for l in merged_cff["layers"]:
+            if l["id"] == apple_clock["id"] or l["type"] != "image":
+                continue
+            cleaned = {
+                k: v
+                for k, v in l.items()
+                if k not in ("aodVisible", "aodStyle", "aodColor")
+            }
+            merged_layers.append(cleaned)
         merged_layers.append(apple_clock)
         merged_cff["layers"] = merged_layers
+        if merged_cff.get("schemaVersion") == 2:
+            merged_cff["aod"] = {"enabled": False}
 
-    max_layers = (
-        16
-        if (platform in ("wearos", "garmin") or head_cff.get("schemaVersion") == 2)
-        and merged_cff["schemaVersion"] == 2
-        else 12
-    )
+    max_layers = 16 if merged_cff["schemaVersion"] == 2 else 12
     if len(merged_cff["layers"]) > max_layers:
         raise s.ValidationError(
             f"Merged design exceeds maximum {max_layers} layers for {platform}"

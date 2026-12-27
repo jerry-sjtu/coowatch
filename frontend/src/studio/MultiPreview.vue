@@ -283,7 +283,7 @@ const appleProjection = computed(() =>
       <article class="panel multi-card">
         <div class="row multi-card-head">
           <strong>Huawei</strong>
-          <small>466 × 466 · CFF v1</small>
+          <small>466 × 466 · CFF v2</small>
         </div>
         <div class="multi-watch">
           <div class="device round" :class="{ unmask: !mask }">
@@ -291,29 +291,26 @@ const appleProjection = computed(() =>
               :design="huaweiProjection.design"
               :clock="clock"
               :day="day"
-              :aod="false"
+              :aod="aod"
               :dim="dim"
               :mask="mask"
             />
           </div>
         </div>
         <div class="multi-card-foot">
-          <small v-if="aod" class="multi-warnings">
-            • Huawei CFF v1 preview ignores AOD mode (no AOD config).
-          </small>
           <div v-if="huaweiProjection.warnings.length" class="multi-warnings">
             <small v-for="(w, i) in huaweiProjection.warnings" :key="'hw-' + i">
               • {{ w }}
             </small>
           </div>
-          <small v-else-if="!aod" class="multi-ok">All active layers supported on Huawei.</small>
+          <small v-else class="multi-ok">All active layers supported on Huawei.</small>
         </div>
       </article>
 
       <article class="panel multi-card">
         <div class="row multi-card-head">
           <strong>Apple Watch</strong>
-          <small>396 × 484 · Photos CFF v1</small>
+          <small>396 × 484 · Photos CFF v2</small>
         </div>
         <div class="multi-watch">
           <div class="device" :class="{ unmask: !mask }">
@@ -329,7 +326,7 @@ const appleProjection = computed(() =>
         </div>
         <div class="multi-card-foot">
           <small v-if="aod" class="multi-warnings">
-            • Apple Photos CFF v1 preview ignores AOD mode (no AOD config).
+            • Apple Photos CFF v2 preview ignores AOD mode (custom AOD disabled).
           </small>
           <div v-if="appleProjection.warnings.length" class="multi-warnings">
             <small v-for="(w, i) in appleProjection.warnings" :key="'ap-' + i">

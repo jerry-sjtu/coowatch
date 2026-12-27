@@ -223,17 +223,40 @@ class GarminDeriveTests(StudioSetup, TestCase):
     def test_derive_from_huawei_v1_upgrade_and_empty_tab_not_shadowing_other(self):
         aid = self._licensed_artwork(remix=True)
         huawei_draft = self.studio(self.a, "huawei")["draft"]
-        huawei_draft["cff"]["layers"].insert(
-            0,
-            {
-                "id": "bg",
-                "type": "image",
-                "asset": aid,
-                "anchor": [0.5, 0.5],
-                "fit": "cover",
-                "crop": [0, 0, 1, 1],
-            },
-        )
+        self.assertEqual(huawei_draft["cff"]["schemaVersion"], 2)
+        # Save a legacy CFF v1 revision on Huawei to verify v1 -> v2 upgrade during derivation.
+        huawei_draft["cff"] = {
+            "schemaVersion": 1,
+            "profileVersion": 1,
+            "target": "huawei-round-pilot",
+            "theme": "tide",
+            "layers": [
+                {
+                    "id": "bg",
+                    "type": "image",
+                    "asset": aid,
+                    "anchor": [0.5, 0.5],
+                    "fit": "cover",
+                    "crop": [0, 0, 1, 1],
+                },
+                {
+                    "id": "clock",
+                    "type": "time",
+                    "anchor": [0.5, 0.34],
+                    "size": 0.17,
+                    "color": "#FFFFFF",
+                    "format": "HH:mm",
+                },
+                {
+                    "id": "day",
+                    "type": "date",
+                    "anchor": [0.5, 0.53],
+                    "size": 0.07,
+                    "color": "#FFFFFF",
+                    "format": "dd",
+                },
+            ],
+        }
         huawei_rev_id = self.submit(self.a, self.save(self.a, huawei_draft))["id"]
 
         # Opening empty apple & garmin studio tabs must not shadow committed huawei variant in `other`.

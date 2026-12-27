@@ -383,27 +383,33 @@ class MasterSyncAndPhase7CffV2Tests(StudioSetup, TestCase):
         self.assertNotEqual(g_layers["anim"]["anchor"], [0.92, 0.12])
         self.assertTrue(any("maxOnPixelRatio" in w for w in garmin_warnings))
 
-        # 2. Wear OS -> Huawei produces valid CFF v1 with explicit warnings for dropped v2 layers.
+        # 2. Wear OS -> Huawei produces valid CFF v2 preserving rich layers, AOD, and clamping safe area.
         huawei_cff, huawei_warnings = map_cff_to_platform(wearos_rev, "huawei")
         self.assertTrue(SCHEMA.is_valid(huawei_cff))
-        self.assertEqual(huawei_cff["schemaVersion"], 1)
+        self.assertEqual(huawei_cff["schemaVersion"], 2)
         self.assertEqual(huawei_cff["target"], "huawei-round-pilot")
+        self.assertEqual(huawei_cff["aod"]["enabled"], True)
         h_layers = {l["id"]: l for l in huawei_cff["layers"]}
-        self.assertEqual(set(h_layers.keys()), {"bg", "clock", "day"})
-        self.assertEqual(h_layers["bg"]["fit"], "cover")
-        self.assertEqual(h_layers["clock"]["format"], "HH:mm")
-        self.assertEqual(h_layers["day"]["format"], "dd")
+        self.assertEqual(
+            set(h_layers.keys()),
+            {"bg", "anim", "comp", "clock", "day", "steps_expr"},
+        )
+        self.assertEqual(h_layers["bg"]["fit"], "contain")
+        self.assertEqual(h_layers["clock"]["format"], "HH:mm:ss")
+        self.assertEqual(h_layers["day"]["format"], "EEE dd")
+        self.assertNotEqual(h_layers["anim"]["anchor"], [0.92, 0.12])
         hw_joined = " | ".join(huawei_warnings)
-        self.assertIn("complication", hw_joined)
-        self.assertIn("animation", hw_joined)
-        self.assertIn("metric", hw_joined)
+        self.assertIn("Complication", hw_joined)
 
-        # 3. Wear OS -> Apple produces valid CFF v1 with images + appleClock on top.
+        # 3. Wear OS -> Apple produces valid CFF v2 with AOD disabled and images + appleClock on top.
         apple_cff, apple_warnings = map_cff_to_platform(wearos_rev, "apple")
         self.assertTrue(SCHEMA.is_valid(apple_cff))
-        self.assertEqual(apple_cff["schemaVersion"], 1)
+        self.assertEqual(apple_cff["schemaVersion"], 2)
         self.assertEqual(apple_cff["target"], "apple-photos-pilot")
+        self.assertEqual(apple_cff["aod"], {"enabled": False})
         self.assertEqual([l["id"] for l in apple_cff["layers"]], ["bg", "clock"])
+        self.assertEqual(apple_cff["layers"][0]["fit"], "contain")
+        self.assertNotIn("aodVisible", apple_cff["layers"][0])
         self.assertEqual(apple_cff["layers"][-1]["locked"], True)
         self.assertTrue(any("apple" in w.lower() for w in apple_warnings))
 
@@ -687,9 +693,9 @@ class MasterSyncAndPhase7CffV2Tests(StudioSetup, TestCase):
         dispute.closed = now()
         dispute.save()
 
-        # 4. Layer cap check: Huawei head has 11 custom image layers + Wear OS adds 2 more -> > 12 -> 400!
+        # 4. Layer cap check: Huawei CFF v2 head has 13 custom image layers (+ 3 default = 16) + Wear OS adds 2 more -> > 16 -> 400!
         h_draft = self.studio(self.a, "huawei")["draft"]
-        for i in range(10):
+        for i in range(13):
             h_draft["cff"]["layers"].insert(
                 0,
                 {

@@ -556,11 +556,20 @@ def render(revision, clock="08:08", date="28", inspect=False, aod=False):
             if inspect:
                 if not _in_safe_area_radial(cx, cy, reach, w, h, g):
                     blocks.append(f"{key} Out of safe area")
+                if ltype == "arc":
+                    mid_rad = math.radians(
+                        layer["startAngle"] + layer["sweepAngle"] / 2.0 - 90.0
+                    )
+                    rad_px = layer["radius"] * w
+                    sx = cx + rad_px * math.cos(mid_rad)
+                    sy = cy + rad_px * math.sin(mid_rad)
+                else:
+                    sx, sy = cx, cy
                 sample_box = (
-                    max(0, round(cx - 12)),
-                    max(0, round(cy - 12)),
-                    min(w, round(cx + 12)),
-                    min(h, round(cy + 12)),
+                    max(0, round(sx - 12)),
+                    max(0, round(sy - 12)),
+                    min(w, round(sx + 12)),
+                    min(h, round(sy + 12)),
                 )
                 if sample_box[2] > sample_box[0] and sample_box[3] > sample_box[1]:
                     bg = ImageStat.Stat(canvas.crop(sample_box).convert("L")).mean[0]

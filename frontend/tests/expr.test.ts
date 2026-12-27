@@ -225,31 +225,37 @@ describe("Cross-platform design projection", () => {
     assert.ok(warnings.some((w) => w.includes("HEART_RATE")));
   });
 
-  it("projects v2 design to Huawei CFF v1 with explicit fallback warnings", () => {
+  it("projects v2 design to Huawei CFF v2 preserving rich layers, AOD, and platform warnings", () => {
     const { design, warnings } = projectDesignToPlatform(wearosDesign, "huawei");
-    assert.equal(design.schemaVersion, 1);
+    assert.equal(design.schemaVersion, 2);
     assert.equal(design.target, "huawei-round-pilot");
-    assert.equal(design.aod, undefined);
+    assert.equal(design.aod?.enabled, true);
     assert.deepEqual(
       design.layers.map((l) => l.type),
-      ["image", "time", "date"],
+      ["image", "time", "date", "hand", "metric", "complication", "animation"],
     );
-    assert.equal(design.layers[0].fit, "cover");
-    assert.equal(design.layers[1].format, "HH:mm");
-    assert.equal(design.layers[2].format, "dd");
-    assert.ok(warnings.some((w) => w.includes("complication")));
-    assert.ok(warnings.some((w) => w.includes("animation")));
+    assert.equal(design.layers[0].fit, "contain");
+    assert.equal(design.layers[1].format, "HH:mm:ss");
+    assert.equal(design.layers[2].format, "EEE dd");
+    const sec = design.layers.find((l) => l.id === "sec_hand");
+    assert.equal(sec?.aodVisible, false);
+    assert.ok(warnings.some((w) => w.includes("Second hand")));
+    assert.ok(warnings.some((w) => w.includes("Complication")));
   });
 
-  it("projects v2 design to Apple Photos CFF v1 keeping images under locked clock", () => {
+  it("projects v2 design to Apple Photos CFF v2 keeping images under locked clock with AOD disabled", () => {
     const { design, warnings } = projectDesignToPlatform(wearosDesign, "apple");
-    assert.equal(design.schemaVersion, 1);
+    assert.equal(design.schemaVersion, 2);
     assert.equal(design.target, "apple-photos-pilot");
+    assert.deepEqual(design.aod, { enabled: false });
     assert.equal(design.layers.length, 2);
     assert.equal(design.layers[0].type, "image");
+    assert.equal(design.layers[0].fit, "contain");
+    assert.equal(design.layers[0].aodVisible, undefined);
     assert.equal(design.layers[1].id, "clock");
     assert.equal(design.layers[1].locked, true);
-    assert.ok(warnings.length > 0);
+    assert.ok(warnings.some((w) => w.includes("aod.enabled=False")));
+    assert.ok(warnings.some((w) => w.includes("Dropped")));
   });
 
   it("projects an Apple Photos CFF v1 design to Apple without false clock drop warnings", () => {

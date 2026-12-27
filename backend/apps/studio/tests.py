@@ -214,7 +214,7 @@ class Studio(StudioSetup, TestCase):
         self.save(self.a, d)
         self.save(self.a, d, status=412)
         for change in [
-            {"schemaVersion": 2},
+            {"schemaVersion": 1},
             {"target": "wrong"},
             {"layers": [d["cff"]["layers"][0]] * 2},
         ]:
@@ -222,7 +222,48 @@ class Studio(StudioSetup, TestCase):
             current["cff"].update(change)
             self.save(self.a, current, status=400)
         apple = self.studio(self.a, "apple")["draft"]
+        self.assertEqual(apple["cff"]["schemaVersion"], 2)
+        self.assertEqual(apple["cff"]["aod"], {"enabled": False})
         apple["cff"]["layers"][0]["anchor"] = [0, 0]
+        self.save(self.a, apple, status=400)
+        apple = self.studio(self.a, "apple")["draft"]
+        apple["cff"]["aod"] = {"enabled": True}
+        self.save(self.a, apple, status=400)
+        aid = self.upload("artwork", photo())
+        self.post(
+            self.a,
+            f"{self.base}/assets/{aid}/license",
+            {"region": "*", "commercial": False, "remix": True, "proof": "OK"},
+        )
+        apple = self.studio(self.a, "apple")["draft"]
+        apple["cff"]["layers"].insert(
+            0,
+            {
+                "id": "photo_aod",
+                "type": "image",
+                "asset": aid,
+                "anchor": [0.5, 0.5],
+                "fit": "contain",
+                "crop": [0, 0, 1, 1],
+                "aodVisible": True,
+            },
+        )
+        self.save(self.a, apple, status=400)
+        apple["cff"]["layers"][0].pop("aodVisible")
+        self.save(self.a, apple)
+        apple = self.studio(self.a, "apple")["draft"]
+        apple["cff"]["layers"].insert(
+            0,
+            {
+                "id": "hour_hand",
+                "type": "hand",
+                "unit": "hour",
+                "anchor": [0.5, 0.5],
+                "length": 0.3,
+                "width": 0.02,
+                "color": "#FFFFFF",
+            },
+        )
         self.save(self.a, apple, status=400)
 
     def test_collision_sign_resign_replace(self):
@@ -664,9 +705,12 @@ class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
         from .design import SCHEMA, merge, template, validate_design
         from .models import Variant
 
-        # v1 templates remain valid.
+        # Huawei and Apple templates now default to valid CFF v2 (with Apple AOD disabled).
         for plat in ("huawei", "apple"):
-            self.assertTrue(SCHEMA.is_valid(template(plat)))
+            tpl = template(plat)
+            self.assertEqual(tpl["schemaVersion"], 2)
+            self.assertTrue(SCHEMA.is_valid(tpl))
+            self.assertEqual(tpl["aod"]["enabled"], plat != "apple")
 
         # Wear OS default v2 template is valid and passes studio API.
         wearos_studio = self.studio(self.a, "wearos")

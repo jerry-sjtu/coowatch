@@ -924,7 +924,7 @@ class Phase5AcceptanceTests(TestCase):
     def test_cff_v1_and_huawei_apple_backward_compatibility(self):
         art_id = self._upload_asset(self.owner, "artwork", _sample_png())
         hw_studio = self._post(self.owner, f"projects/{self.project_id}/studio/huawei", expected=200)
-        self.assertEqual(hw_studio["draft"]["cff"]["schemaVersion"], 1)
+        self.assertEqual(hw_studio["draft"]["cff"]["schemaVersion"], 2)
         hw_cff = make_cff_v1_huawei_fixture(art_id)
         hw_saved = self._put_draft(
             self.owner,

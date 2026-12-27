@@ -33,7 +33,7 @@ def uid(obj):
 
 
 def template(platform):
-    if platform in ("wearos", "garmin"):
+    if platform in ("wearos", "garmin", "huawei"):
         return {
             "schemaVersion": 2,
             "profileVersion": 1,
@@ -80,34 +80,13 @@ def template(platform):
                 },
             ],
         }
-    layers = (
-        [GEOMETRY["appleClock"]]
-        if platform == "apple"
-        else [
-            {
-                "id": "clock",
-                "type": "time",
-                "anchor": [0.5, 0.34],
-                "size": 0.17,
-                "color": "#FFFFFF",
-                "format": "HH:mm",
-            },
-            {
-                "id": "day",
-                "type": "date",
-                "anchor": [0.5, 0.53],
-                "size": 0.07,
-                "color": "#FFFFFF",
-                "format": "dd",
-            },
-        ]
-    )
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "profileVersion": 1,
         "target": GEOMETRY[platform]["target"],
         "theme": "tide",
-        "layers": layers,
+        "aod": {"enabled": False},
+        "layers": [copy.deepcopy(GEOMETRY["appleClock"])],
     }
 
 
@@ -129,6 +108,12 @@ def validate_design(variant, cff):
         text != [GEOMETRY["appleClock"]] or layers[-1] != text[0]
     ):
         raise ValidationError("Apple system clock is read-only and must be on the top layer")
+    if variant.platform == "apple" and cff.get("schemaVersion") == 2:
+        if (cff.get("aod") or {}).get("enabled") is True:
+            raise ValidationError("Apple Photos does not support custom AOD configuration")
+        for layer in layers:
+            if {"aodVisible", "aodStyle", "aodColor"} & layer.keys():
+                raise ValidationError("Apple Photos layers do not support AOD properties")
     assets = {}
     slot_ids = set()
     for layer in layers:
@@ -240,12 +225,19 @@ def merge(base, head, proposed, choices):
     if merged["schemaVersion"] == 2:
         aod = choose("$aod", *(c.get("aod") for c in (base, head, proposed)))
         if aod is None:
+            default_aod = (
+                {"enabled": False}
+                if merged.get("target") == "apple-photos-pilot"
+                else {"enabled": True}
+            )
             aod = (
                 head.get("aod")
                 or proposed.get("aod")
                 or base.get("aod")
-                or {"enabled": True}
+                or default_aod
             )
+        if merged.get("target") == "apple-photos-pilot":
+            aod = {"enabled": False}
         merged["aod"] = aod
     else:
         merged.pop("aod", None)
@@ -636,13 +628,28 @@ def map_cff_to_platform(source_revision, target_platform):
     is_v1 = src_cff.get("schemaVersion", 1) == 1
     warnings = []
 
-    if target_platform in ("wearos", "garmin"):
-        limit_thresh = 0.485 if target_platform == "garmin" else 0.49
-        safe_limit = _GARMIN_SAFE_LIMIT if target_platform == "garmin" else _WEAROS_SAFE_LIMIT
-        target_label = "Garmin" if target_platform == "garmin" else "Wear OS"
-        target_dim_label = "454x454" if target_platform == "garmin" else "450x450"
+    if target_platform in ("wearos", "garmin", "huawei"):
+        limit_thresh = 0.49 if target_platform == "wearos" else 0.485
+        safe_limit = (
+            _WEAROS_SAFE_LIMIT if target_platform == "wearos" else _GARMIN_SAFE_LIMIT
+        )
+        target_label = {
+            "garmin": "Garmin",
+            "wearos": "Wear OS",
+            "huawei": "Huawei",
+        }[target_platform]
+        target_dim_label = {
+            "garmin": "454x454",
+            "wearos": "450x450",
+            "huawei": "466x466",
+        }[target_platform]
+        needs_default_aod = (
+            is_v1
+            or source_platform == "apple"
+            or not isinstance(src_cff.get("aod"), dict)
+        )
 
-        if is_v1 or not isinstance(src_cff.get("aod"), dict):
+        if needs_default_aod:
             aod = {
                 "enabled": True,
                 "maxOnPixelRatio": 0.10,
@@ -744,7 +751,7 @@ def map_cff_to_platform(source_revision, target_platform):
                     f"Layer '{layer['id']}' was clamped to fit the {target_label} round safe area ({target_dim_label})."
                 )
 
-            if is_v1:
+            if needs_default_aod:
                 if ltype == "image":
                     layer.setdefault("aodVisible", False)
                     layer.setdefault("aodStyle", "hide")
@@ -779,23 +786,28 @@ def map_cff_to_platform(source_revision, target_platform):
                         warnings.append(
                             f"Metric '{layer['id']}' (calories) derived from Wear OS maps to Garmin ActivityMonitor.getInfo().calories."
                         )
-                elif target_platform == "wearos":
+                elif target_platform in ("wearos", "huawei"):
                     if binding == "body_battery" or "body_battery" in expr:
                         if not layer.get("fallback"):
                             layer["fallback"] = "battery_pct"
                         warnings.append(
-                            f"Metric '{layer['id']}' (body_battery) is Garmin-specific; Wear OS falls back to '{layer.get('fallback', 'battery_pct')}'."
+                            f"Metric '{layer['id']}' (body_battery) is Garmin-specific; {target_label} falls back to '{layer.get('fallback', 'battery_pct')}'."
                         )
 
             if (
-                target_platform == "garmin"
+                target_platform in ("garmin", "huawei")
                 and ltype == "hand"
                 and layer.get("unit") == "second"
                 and layer.get("aodVisible") is True
             ):
                 layer["aodVisible"] = False
                 warnings.append(
-                    f"Second hand layer '{layer['id']}' cannot remain visible in Garmin AOD; forced aodVisible=False."
+                    f"Second hand layer '{layer['id']}' cannot remain visible in {target_label} AOD; forced aodVisible=False."
+                )
+
+            if target_platform == "huawei" and ltype == "complication":
+                warnings.append(
+                    f"Complication '{layer['id']}' maps to a built-in Huawei Theme Studio widget or static placeholder during .hwt packaging."
                 )
 
             layers.append(layer)
@@ -812,153 +824,29 @@ def map_cff_to_platform(source_revision, target_platform):
             raise ValidationError(f"Derived {target_label} CFF failed schema validation")
         return derived, warnings
 
-    if target_platform == "huawei":
-        if "aod" in src_cff:
-            warnings.append(
-                "Huawei CFF v1 does not support AOD configuration; stripped 'aod' settings."
-            )
-        layers = []
-        for raw_layer in src_cff.get("layers", []):
-            ltype = raw_layer["type"]
-            if ltype in ("hand", "metric", "arc", "complication", "animation"):
-                warnings.append(
-                    f"Dropped unsupported '{ltype}' layer '{raw_layer['id']}' when mapping to Huawei CFF v1."
-                )
-                continue
-            layer = {
-                "id": raw_layer["id"],
-                "type": ltype,
-                "anchor": [
-                    round(_clamp(0.5 + (raw_layer["anchor"][0] - 0.5) * scale_x, 0.0, 1.0), 6),
-                    round(_clamp(0.5 + (raw_layer["anchor"][1] - 0.5) * scale_y, 0.0, 1.0), 6),
-                ],
-            }
-            if "locked" in raw_layer:
-                if source_platform == "apple" and raw_layer["locked"]:
-                    layer["locked"] = False
-                    warnings.append(
-                        f"Unlocked Apple system clock layer '{raw_layer['id']}' for Huawei customization."
-                    )
-                else:
-                    layer["locked"] = bool(raw_layer["locked"])
-            if {"aodVisible", "aodStyle", "aodColor"} & raw_layer.keys():
-                warnings.append(
-                    f"Stripped v2 AOD properties from layer '{raw_layer['id']}' for Huawei CFF v1."
-                )
-
-            if ltype == "image":
-                layer["asset"] = raw_layer["asset"]
-                layer["crop"] = copy.deepcopy(raw_layer["crop"])
-                if raw_layer.get("fit") != "cover":
-                    warnings.append(
-                        f"Image layer '{raw_layer['id']}' fit '{raw_layer.get('fit')}' converted to 'cover' for Huawei CFF v1."
-                    )
-                layer["fit"] = "cover"
-                if "size" in raw_layer:
-                    layer["size"] = round(_clamp(raw_layer["size"] * scale_dim, 0.03, 2.0), 6)
-                dx, dy = layer["anchor"][0] - 0.5, layer["anchor"][1] - 0.5
-                dist = math.hypot(dx, dy)
-                if dist > 0.485:
-                    t = _GARMIN_SAFE_LIMIT / dist
-                    layer["anchor"] = [
-                        round(_clamp(0.5 + dx * t, 0.0, 1.0), 6),
-                        round(_clamp(0.5 + dy * t, 0.0, 1.0), 6),
-                    ]
-                    warnings.append(
-                        f"Layer '{layer['id']}' was clamped to fit the Huawei round safe area (466x466)."
-                    )
-            elif ltype == "time":
-                if raw_layer.get("format") != "HH:mm":
-                    warnings.append(
-                        f"Time layer '{raw_layer['id']}' format '{raw_layer.get('format')}' converted to 'HH:mm' for Huawei CFF v1."
-                    )
-                layer["format"] = "HH:mm"
-                layer["color"] = raw_layer["color"]
-                if "font" in raw_layer:
-                    layer["font"] = raw_layer["font"]
-                layer["size"] = round(
-                    _clamp(raw_layer.get("size", 0.17) * scale_dim, 0.03, 0.4), 6
-                )
-                hw, hh = _text_half_extents(layer)
-                gx, gy, clamped = _clamp_box_to_round(
-                    layer["anchor"][0],
-                    layer["anchor"][1],
-                    hw,
-                    hh,
-                    layer,
-                    {"size": (0.03, 0.4)},
-                    0.17,
-                    _GARMIN_SAFE_LIMIT,
-                    0.485,
-                )
-                layer["anchor"] = [round(_clamp(gx, 0.0, 1.0), 6), round(_clamp(gy, 0.0, 1.0), 6)]
-                if clamped:
-                    warnings.append(
-                        f"Layer '{layer['id']}' was clamped to fit the Huawei round safe area (466x466)."
-                    )
-            elif ltype == "date":
-                if raw_layer.get("format") != "dd":
-                    warnings.append(
-                        f"Date layer '{raw_layer['id']}' format '{raw_layer.get('format')}' converted to 'dd' for Huawei CFF v1."
-                    )
-                layer["format"] = "dd"
-                layer["color"] = raw_layer["color"]
-                if "font" in raw_layer:
-                    layer["font"] = raw_layer["font"]
-                layer["size"] = round(
-                    _clamp(raw_layer.get("size", 0.07) * scale_dim, 0.03, 0.4), 6
-                )
-                hw, hh = _text_half_extents(layer)
-                gx, gy, clamped = _clamp_box_to_round(
-                    layer["anchor"][0],
-                    layer["anchor"][1],
-                    hw,
-                    hh,
-                    layer,
-                    {"size": (0.03, 0.4)},
-                    0.07,
-                    _GARMIN_SAFE_LIMIT,
-                    0.485,
-                )
-                layer["anchor"] = [round(_clamp(gx, 0.0, 1.0), 6), round(_clamp(gy, 0.0, 1.0), 6)]
-                if clamped:
-                    warnings.append(
-                        f"Layer '{layer['id']}' was clamped to fit the Huawei round safe area (466x466)."
-                    )
-            layers.append(layer)
-
-        if len(layers) > 12:
-            layers = layers[:12]
-            warnings.append("Truncated layers to 12 for Huawei CFF v1 limit.")
-
-        derived = {
-            "schemaVersion": 1,
-            "profileVersion": 1,
-            "target": "huawei-round-pilot",
-            "theme": src_cff.get("theme", "tide"),
-            "layers": layers,
-        }
-        if not SCHEMA.is_valid(derived):
-            raise ValidationError("Derived Huawei CFF failed schema validation")
-        return derived, warnings
-
     # target_platform == "apple"
-    if "aod" in src_cff:
+    if isinstance(src_cff.get("aod"), dict) and src_cff["aod"].get("enabled"):
         warnings.append(
-            "Apple Photos CFF v1 does not support AOD configuration; stripped 'aod' settings."
+            "Apple Photos CFF v2 does not support custom AOD configuration; set aod.enabled=False."
         )
     image_layers = []
     apple_clock = copy.deepcopy(GEOMETRY["appleClock"])
     for raw_layer in src_cff.get("layers", []):
         ltype = raw_layer["type"]
         if ltype != "image":
-            warnings.append(
-                f"Dropped '{ltype}' layer '{raw_layer['id']}' because Apple Photos only supports image layers beneath the system clock."
-            )
+            if not (source_platform == "apple" and raw_layer == apple_clock):
+                warnings.append(
+                    f"Dropped '{ltype}' layer '{raw_layer['id']}' because Apple Photos only supports image layers beneath the system clock."
+                )
             continue
+        if {"aodVisible", "aodStyle", "aodColor"} & raw_layer.keys():
+            warnings.append(
+                f"Stripped AOD properties from image layer '{raw_layer['id']}' for Apple Photos."
+            )
         lid = raw_layer["id"]
         if lid == apple_clock["id"]:
             lid = f"{lid}_img"
+        fit = raw_layer.get("fit")
         layer = {
             "id": lid,
             "type": "image",
@@ -967,28 +855,25 @@ def map_cff_to_platform(source_revision, target_platform):
                 round(_clamp(raw_layer["anchor"][1], 0.0, 1.0), 6),
             ],
             "asset": raw_layer["asset"],
-            "fit": "cover",
+            "fit": fit if fit in ("cover", "contain") else "cover",
             "crop": copy.deepcopy(raw_layer["crop"]),
         }
-        if raw_layer.get("fit") != "cover":
-            warnings.append(
-                f"Image layer '{raw_layer['id']}' fit '{raw_layer.get('fit')}' converted to 'cover' for Apple Photos."
-            )
         if "size" in raw_layer:
             layer["size"] = round(_clamp(raw_layer["size"], 0.03, 2.0), 6)
         if "locked" in raw_layer:
             layer["locked"] = bool(raw_layer["locked"])
         image_layers.append(layer)
 
-    if len(image_layers) > 11:
-        image_layers = image_layers[:11]
-        warnings.append("Truncated image layers to 11 to reserve top slot for Apple system clock.")
+    if len(image_layers) > 15:
+        image_layers = image_layers[:15]
+        warnings.append("Truncated image layers to 15 to reserve top slot for Apple system clock.")
 
     derived = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "profileVersion": 1,
         "target": "apple-photos-pilot",
         "theme": src_cff.get("theme", "tide"),
+        "aod": {"enabled": False},
         "layers": [*image_layers, apple_clock],
     }
     if not SCHEMA.is_valid(derived):

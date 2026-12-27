@@ -554,16 +554,30 @@ export function projectDesignToPlatform(
   const isV1 = (srcCff.schemaVersion ?? 1) === 1;
   const warnings: string[] = [];
 
-  if (targetPlatform === "wearos" || targetPlatform === "garmin") {
-    const limitThresh = targetPlatform === "garmin" ? 0.485 : 0.49;
+  if (
+    targetPlatform === "wearos" ||
+    targetPlatform === "garmin" ||
+    targetPlatform === "huawei"
+  ) {
+    const limitThresh = targetPlatform === "wearos" ? 0.49 : 0.485;
     const safeLimit =
-      targetPlatform === "garmin" ? GARMIN_SAFE_LIMIT : WEAROS_SAFE_LIMIT;
-    const targetLabel = targetPlatform === "garmin" ? "Garmin" : "Wear OS";
+      targetPlatform === "wearos" ? WEAROS_SAFE_LIMIT : GARMIN_SAFE_LIMIT;
+    const targetLabel =
+      targetPlatform === "garmin"
+        ? "Garmin"
+        : targetPlatform === "huawei"
+          ? "Huawei"
+          : "Wear OS";
     const targetDimLabel =
-      targetPlatform === "garmin" ? "454x454" : "450x450";
+      targetPlatform === "garmin"
+        ? "454x454"
+        : targetPlatform === "huawei"
+          ? "466x466"
+          : "450x450";
+    const needsDefaultAod = isV1 || sourcePlatform === "apple" || !srcCff.aod;
 
     let aod: AodConfig;
-    if (isV1 || !srcCff.aod) {
+    if (needsDefaultAod) {
       aod = {
         enabled: true,
         maxOnPixelRatio: 0.1,
@@ -571,7 +585,7 @@ export function projectDesignToPlatform(
         pixelShift: true,
       };
     } else {
-      aod = deepClone(srcCff.aod);
+      aod = deepClone(srcCff.aod!);
       aod.enabled = Boolean(aod.enabled ?? true);
       if (targetPlatform === "garmin" && (aod.maxOnPixelRatio ?? 0.1) > 0.1) {
         aod.maxOnPixelRatio = 0.1;
@@ -689,7 +703,7 @@ export function projectDesignToPlatform(
         );
       }
 
-      if (isV1) {
+      if (needsDefaultAod) {
         if (ltype === "image") {
           layer.aodVisible ??= false;
           layer.aodStyle ??= "hide";
@@ -731,21 +745,21 @@ export function projectDesignToPlatform(
           if (binding === "body_battery" || expr.includes("body_battery")) {
             if (!layer.fallback) layer.fallback = "battery_pct";
             warnings.push(
-              `Metric '${layer.id}' (body_battery) is Garmin-specific; Wear OS falls back to '${layer.fallback || "battery_pct"}'.`,
+              `Metric '${layer.id}' (body_battery) is Garmin-specific; ${targetLabel} falls back to '${layer.fallback || "battery_pct"}'.`,
             );
           }
         }
       }
 
       if (
-        targetPlatform === "garmin" &&
+        (targetPlatform === "garmin" || targetPlatform === "huawei") &&
         ltype === "hand" &&
         layer.unit === "second" &&
         layer.aodVisible === true
       ) {
         layer.aodVisible = false;
         warnings.push(
-          `Second hand layer '${layer.id}' cannot remain visible in Garmin AOD; forced aodVisible=False.`,
+          `Second hand layer '${layer.id}' cannot remain visible in ${targetLabel} AOD; forced aodVisible=False.`,
         );
       }
 
@@ -756,6 +770,12 @@ export function projectDesignToPlatform(
       ) {
         warnings.push(
           `Complication '${layer.id}' defaultProvider '${layer.defaultProvider}' is unavailable as a WFF system provider and falls back to 'EMPTY'.`,
+        );
+      }
+
+      if (targetPlatform === "huawei" && ltype === "complication") {
+        warnings.push(
+          `Complication '${layer.id}' maps to a built-in Huawei Theme Studio widget or static placeholder during .hwt packaging.`,
         );
       }
 
@@ -775,132 +795,10 @@ export function projectDesignToPlatform(
     };
   }
 
-  if (targetPlatform === "huawei") {
-    if (srcCff.aod) {
-      warnings.push(
-        "Huawei CFF v1 does not support AOD configuration; stripped 'aod' settings.",
-      );
-    }
-    const layers: Layer[] = [];
-    for (const rawLayer of srcCff.layers || []) {
-      const ltype = rawLayer.type;
-      if (
-        ltype === "hand" ||
-        ltype === "metric" ||
-        ltype === "arc" ||
-        ltype === "complication" ||
-        ltype === "animation"
-      ) {
-        warnings.push(
-          `Dropped unsupported '${ltype}' layer '${rawLayer.id}' when mapping to Huawei CFF v1.`,
-        );
-        continue;
-      }
-      const layer: Layer = {
-        id: rawLayer.id,
-        type: ltype,
-        anchor: [
-          round6(clampNum(0.5 + (rawLayer.anchor[0] - 0.5) * scaleX, 0, 1)),
-          round6(clampNum(0.5 + (rawLayer.anchor[1] - 0.5) * scaleY, 0, 1)),
-        ],
-      };
-      if (rawLayer.locked !== undefined) {
-        if (sourcePlatform === "apple" && rawLayer.locked) {
-          layer.locked = false;
-          warnings.push(
-            `Unlocked Apple system clock layer '${rawLayer.id}' for Huawei customization.`,
-          );
-        } else {
-          layer.locked = Boolean(rawLayer.locked);
-        }
-      }
-      if (
-        rawLayer.aodVisible !== undefined ||
-        rawLayer.aodStyle !== undefined ||
-        rawLayer.aodColor !== undefined
-      ) {
-        warnings.push(
-          `Stripped v2 AOD properties from layer '${rawLayer.id}' for Huawei CFF v1.`,
-        );
-      }
-      if (ltype === "image") {
-        layer.asset = rawLayer.asset;
-        layer.crop = deepClone(rawLayer.crop || [0, 0, 1, 1]);
-        if (rawLayer.fit !== "cover") {
-          warnings.push(
-            `Image layer '${rawLayer.id}' fit '${rawLayer.fit}' converted to 'cover' for Huawei CFF v1.`,
-          );
-        }
-        layer.fit = "cover";
-        if (rawLayer.size !== undefined) {
-          layer.size = round6(clampNum(rawLayer.size * scaleDim, 0.03, 2));
-        }
-        const dx = layer.anchor[0] - 0.5;
-        const dy = layer.anchor[1] - 0.5;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 0.485) {
-          const t = GARMIN_SAFE_LIMIT / dist;
-          layer.anchor = [
-            round6(clampNum(0.5 + dx * t, 0, 1)),
-            round6(clampNum(0.5 + dy * t, 0, 1)),
-          ];
-          warnings.push(
-            `Layer '${layer.id}' was clamped to fit the Huawei round safe area (466x466).`,
-          );
-        }
-      } else if (ltype === "time" || ltype === "date") {
-        const expectedFmt = ltype === "time" ? "HH:mm" : "dd";
-        if (rawLayer.format !== expectedFmt) {
-          warnings.push(
-            `${ltype === "time" ? "Time" : "Date"} layer '${rawLayer.id}' format '${rawLayer.format}' converted to '${expectedFmt}' for Huawei CFF v1.`,
-          );
-        }
-        layer.format = expectedFmt;
-        layer.color = rawLayer.color || "#FFFFFF";
-        if (rawLayer.font) layer.font = rawLayer.font;
-        const defSz = ltype === "time" ? 0.17 : 0.07;
-        layer.size = round6(clampNum((rawLayer.size ?? defSz) * scaleDim, 0.03, 0.4));
-        const [hw, hh] = textHalfExtents(layer);
-        const [gx, gy, clamped] = clampBoxToRound(
-          layer.anchor[0],
-          layer.anchor[1],
-          hw,
-          hh,
-          layer,
-          [0.03, 0.4],
-          defSz,
-          GARMIN_SAFE_LIMIT,
-          0.485,
-        );
-        layer.anchor = [round6(clampNum(gx, 0, 1)), round6(clampNum(gy, 0, 1))];
-        if (clamped) {
-          warnings.push(
-            `Layer '${layer.id}' was clamped to fit the Huawei round safe area (466x466).`,
-          );
-        }
-      }
-      layers.push(layer);
-    }
-    const capped = layers.length > 12 ? layers.slice(0, 12) : layers;
-    if (layers.length > 12) {
-      warnings.push("Truncated layers to 12 for Huawei CFF v1 limit.");
-    }
-    return {
-      design: {
-        schemaVersion: 1,
-        profileVersion: 1,
-        target: "huawei-round-pilot",
-        theme: srcCff.theme || "tide",
-        layers: capped,
-      },
-      warnings,
-    };
-  }
-
   // targetPlatform === "apple"
-  if (srcCff.aod) {
+  if (srcCff.aod?.enabled) {
     warnings.push(
-      "Apple Photos CFF v1 does not support AOD configuration; stripped 'aod' settings.",
+      "Apple Photos CFF v2 does not support custom AOD configuration; set aod.enabled=False.",
     );
   }
   const imageLayers: Layer[] = [];
@@ -919,6 +817,15 @@ export function projectDesignToPlatform(
       );
       continue;
     }
+    if (
+      rawLayer.aodVisible !== undefined ||
+      rawLayer.aodStyle !== undefined ||
+      rawLayer.aodColor !== undefined
+    ) {
+      warnings.push(
+        `Stripped AOD properties from image layer '${rawLayer.id}' for Apple Photos.`,
+      );
+    }
     const lid = rawLayer.id === APPLE_CLOCK_LAYER.id ? `${rawLayer.id}_img` : rawLayer.id;
     const layer: Layer = {
       id: lid,
@@ -928,14 +835,9 @@ export function projectDesignToPlatform(
         round6(clampNum(rawLayer.anchor[1], 0, 1)),
       ],
       asset: rawLayer.asset,
-      fit: "cover",
+      fit: rawLayer.fit === "contain" ? "contain" : "cover",
       crop: deepClone(rawLayer.crop || [0, 0, 1, 1]),
     };
-    if (rawLayer.fit !== "cover") {
-      warnings.push(
-        `Image layer '${rawLayer.id}' fit '${rawLayer.fit}' converted to 'cover' for Apple Photos.`,
-      );
-    }
     if (rawLayer.size !== undefined) {
       layer.size = round6(clampNum(rawLayer.size, 0.03, 2));
     }
@@ -945,18 +847,19 @@ export function projectDesignToPlatform(
     imageLayers.push(layer);
   }
   const cappedImages =
-    imageLayers.length > 11 ? imageLayers.slice(0, 11) : imageLayers;
-  if (imageLayers.length > 11) {
+    imageLayers.length > 15 ? imageLayers.slice(0, 15) : imageLayers;
+  if (imageLayers.length > 15) {
     warnings.push(
-      "Truncated image layers to 11 to reserve top slot for Apple system clock.",
+      "Truncated image layers to 15 to reserve top slot for Apple system clock.",
     );
   }
   return {
     design: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       profileVersion: 1,
       target: "apple-photos-pilot",
       theme: srcCff.theme || "tide",
+      aod: { enabled: false },
       layers: [...cappedImages, deepClone(APPLE_CLOCK_LAYER)],
     },
     warnings,
