@@ -206,6 +206,21 @@ export interface Snapshot {
     notes: string;
   };
 }
+export interface StudioAsset {
+  id: string;
+  author: string;
+  user: string;
+  size?: number;
+  created?: string;
+  digest: string;
+  license: null | {
+    proof: string;
+    region: string;
+    commercial: boolean;
+    remix: boolean;
+    expires: string | null;
+  };
+}
 export interface Studio {
   id: string;
   head: string | null;
@@ -229,19 +244,7 @@ export interface Studio {
     conflicts: string[];
     base: { seq: number; cff: Design } | null;
   }[];
-  assets: {
-    id: string;
-    author: string;
-    user: string;
-    digest: string;
-    license: null | {
-      proof: string;
-      region: string;
-      commercial: boolean;
-      remix: boolean;
-      expires: string | null;
-    };
-  }[];
+  assets: StudioAsset[];
   jobs: Job[];
   quota: number;
   external: boolean;
@@ -344,6 +347,7 @@ export interface Thread {
 
 export type EditorTab =
   | "Design"
+  | "Assets"
   | "Multi-OS Preview"
   | "Master Sync"
   | "Versions & Collaboration"
@@ -353,6 +357,7 @@ export type StudioTab = EditorTab | "Packages & Tests";
 
 export const STUDIO_TABS: readonly { id: StudioTab; label: string }[] = [
   { id: "Design", label: "Design" },
+  { id: "Assets", label: "Assets" },
   { id: "Multi-OS Preview", label: "Multi-OS Preview" },
   { id: "Master Sync", label: "Master Sync" },
   { id: "Versions & Collaboration", label: "Versions & Collaboration" },

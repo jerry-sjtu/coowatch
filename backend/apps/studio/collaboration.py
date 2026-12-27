@@ -195,3 +195,47 @@ def license_asset(request, id, asset_id):
         return License.objects.create(asset=asset, author=request.user, **data)
 
     return Response({"id": uid(write_once(request, License, create))}, 201)
+
+
+@api_view(["POST"])
+@transaction.atomic
+def delete_asset(request, id, asset_id):
+    from apps.assets import storage
+
+    from .models import Draft, Reference, Task
+
+    member = membership(request, id, True)
+    project = member.project
+    if project.frozen:
+        raise Conflict("Project is frozen; assets cannot be deleted during an active dispute")
+    asset = get_object_or_404(
+        artwork(project).select_for_update(), public_id=asset_id
+    )
+    if member.role != "owner" and asset.author_id != request.user.pk:
+        raise PermissionDenied("Only the project owner or asset uploader can delete this asset")
+    asset_uid = uid(asset)
+    if Reference.objects.filter(asset=asset).exists() or Task.objects.filter(
+        selection=asset
+    ).exists():
+        raise Conflict("Asset is referenced by a saved version and cannot be deleted")
+    for draft in Draft.objects.filter(variant__project=project).only("cff"):
+        for layer in (draft.cff or {}).get("layers", []):
+            if layer.get("asset") == asset_uid or asset_uid in (
+                layer.get("frames") or []
+            ):
+                raise Conflict(
+                    "Asset is used in an active draft; remove it from layers first"
+                )
+    object_key = asset.object_key
+    License.objects.filter(asset=asset).delete()
+    asset.delete()
+    if object_key:
+        def _cleanup_object(key=object_key):
+            try:
+                storage.remove(key)
+            except Exception:
+                pass
+
+        transaction.on_commit(_cleanup_object)
+    audit(request, "asset.deleted", asset_uid)
+    return Response({"ok": True})

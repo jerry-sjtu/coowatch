@@ -39,6 +39,7 @@ import {
 } from "./types";
 import { validateExpression } from "./expr";
 import { useDraft } from "./drafts";
+import AssetsLibrary from "./AssetsLibrary.vue";
 import Face from "./Face.vue";
 import MasterSync from "./MasterSync.vue";
 import Materials from "./Materials.vue";
@@ -372,6 +373,23 @@ function insert(asset: string) {
     });
     active.value = id;
   });
+}
+const usedAssetIds = computed(() => {
+  const ids = new Set<string>();
+  for (const l of draft.value?.cff.layers ?? []) {
+    if (l.asset) ids.add(l.asset);
+    for (const fid of l.frames ?? []) ids.add(fid);
+  }
+  return Array.from(ids);
+});
+function insertFromLibrary(asset: string) {
+  if (!draft.value) return;
+  if (draft.value.cff.layers.length >= maxLayers.value) {
+    error.value = `Maximum ${maxLayers.value} layers supported`;
+    return;
+  }
+  insert(asset);
+  setTab("Design");
 }
 const remixableAssets = computed(() =>
   (data.value?.assets ?? []).filter(
@@ -1899,6 +1917,19 @@ defineExpose({ triggerRefresh });
           </template>
         </aside>
       </section>
+      <AssetsLibrary
+        v-if="tab === 'Assets'"
+        :data="data"
+        :project="project.id"
+        :project-name="project.name"
+        :user="user"
+        :owner="owner"
+        :used-asset-ids="usedAssetIds"
+        :can-insert="draft.cff.layers.length < maxLayers && !busy && !conflict"
+        @insert="insertFromLibrary"
+        @refresh="run(() => refresh())"
+        @more="run(() => more('assets'))"
+      />
       <MultiPreview
         v-if="tab === 'Multi-OS Preview'"
         :design="draft.cff"

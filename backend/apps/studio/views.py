@@ -76,6 +76,8 @@ def asset_data(a):
         "id": uid(a),
         "author": a.author.first_name,
         "user": uid(a.author),
+        "size": a.size,
+        "created": a.created,
         "license": license,
         "digest": a.digest,
     }

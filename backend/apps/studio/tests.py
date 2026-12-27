@@ -1403,3 +1403,74 @@ class Phase5CffV2AndStudioTests(StudioSetup, TestCase):
         img_sec_aod, _, _ = render(rev_sec, clock="08:08:45", aod=True)
         img_min_aod, _, _ = render(rev_min, clock="08:08:45", aod=True)
         self.assertEqual(img_sec_aod.tobytes(), img_min_aod.tobytes())
+
+    def test_project_assets_webp_metadata_and_safe_deletion(self):
+        import io
+        from PIL import Image
+        from apps.assets.models import Asset
+        from apps.finance.models import Dispute
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (64, 64), (20, 94, 222, 180)).save(buf, "WEBP")
+        webp_id = self.upload("artwork", buf.getvalue())
+
+        studio_data = self.studio(self.a, "huawei")
+        found = next(a for a in studio_data["assets"] if a["id"] == webp_id)
+        self.assertGreater(found["size"], 0)
+        self.assertTrue(found["created"])
+
+        # Collaborator cannot delete owner's asset (403).
+        self.first()
+        self.join()
+        self.post(
+            self.b, f"{self.base}/assets/{webp_id}/delete", {}, status=403
+        )
+
+        # Asset used in an active draft cannot be deleted (409).
+        draft = self.studio(self.a, "huawei")["draft"]
+        draft["cff"]["layers"].insert(
+            0,
+            {
+                "id": "bg_webp",
+                "type": "image",
+                "asset": webp_id,
+                "anchor": [0.5, 0.5],
+                "fit": "cover",
+                "crop": [0, 0, 1, 1],
+            },
+        )
+        saved_draft = self.save(self.a, draft)
+        self.post(
+            self.a, f"{self.base}/assets/{webp_id}/delete", {}, status=409
+        )
+
+        # Asset referenced by a saved revision cannot be deleted even after removing from draft (409).
+        self.submit(self.a, saved_draft)
+        draft2 = self.studio(self.a, "huawei")["draft"]
+        draft2["cff"]["layers"] = [
+            l for l in draft2["cff"]["layers"] if l["id"] != "bg_webp"
+        ]
+        self.save(self.a, draft2)
+        self.post(
+            self.a, f"{self.base}/assets/{webp_id}/delete", {}, status=409
+        )
+
+        # Unused asset cannot be deleted while project is frozen (409), then succeeds once unfrozen.
+        unused_id = self.upload("artwork", photo(), self.b)
+        self.post(
+            self.b,
+            f"{self.base}/assets/{unused_id}/license",
+            {"region": "*", "commercial": True, "remix": True, "proof": "Original"},
+        )
+        dispute = Dispute.objects.create(
+            project=self.project, author=self.a, evidence="Hold"
+        )
+        self.post(
+            self.b, f"{self.base}/assets/{unused_id}/delete", {}, status=409
+        )
+        dispute.closed = dispute.created
+        dispute.save()
+
+        self.post(self.b, f"{self.base}/assets/{unused_id}/delete", {}, status=200)
+        self.assertFalse(Asset.objects.filter(public_id=unused_id).exists())
+

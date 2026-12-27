@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 def verify(kind, data):
     if kind in ("photo", "artwork", "preview"):
         try:
-            with Image.open(io.BytesIO(data), formats=["JPEG", "PNG"]) as image:
+            with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as image:
                 if image.width * image.height > 24000000 or getattr(
                     image, "is_animated", False
                 ):

@@ -98,9 +98,9 @@ async function register(e: Event) {
 <template>
   <h3>Project Assets</h3>
   <label class="upload"
-    >+ Upload PNG / JPEG<input
+    >+ Upload PNG / JPEG / WebP<input
       type="file"
-      accept="image/png,image/jpeg"
+      accept="image/png,image/jpeg,image/webp"
       hidden
       :disabled="!!progress"
       @change="pick"

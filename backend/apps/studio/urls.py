@@ -22,6 +22,7 @@ urlpatterns = [
     path("projects/<uuid:id>/studio/<str:platform>", views.studio),
     path("projects/<uuid:id>/invites", team.issue),
     path("projects/<uuid:id>/assets/<uuid:asset_id>/license", team.license_asset),
+    path("projects/<uuid:id>/assets/<uuid:asset_id>/delete", team.delete_asset),
     path("invites/<uuid:id>/revoke", team.revoke),
     path("invites/accept", team.accept),
     path("preview", views.preview),
