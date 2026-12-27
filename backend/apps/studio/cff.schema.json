@@ -165,7 +165,7 @@
         "aodVisible": { "type": "boolean" },
         "aodStyle": { "$ref": "#/definitions/aodStyle" },
         "aodColor": { "$ref": "#/definitions/hexColor" },
-        "format": { "enum": ["dd", "MM-dd", "EEE dd"] },
+        "format": { "enum": ["dd", "MM-dd", "EEE dd", "yyyy-MM-dd"] },
         "color": { "$ref": "#/definitions/hexColor" },
         "font": { "$ref": "#/definitions/fontStyle" },
         "size": { "type": "number", "minimum": 0.03, "maximum": 0.4 }

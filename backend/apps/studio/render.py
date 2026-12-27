@@ -3,6 +3,7 @@
 import io
 import math
 import random
+from datetime import date as _dt_date
 from functools import lru_cache
 
 from django.http import Http404, HttpResponse
@@ -110,10 +111,28 @@ def _parse_clock(clock):
     return hh, mm, ss
 
 
+def _parse_date_parts(value):
+    text = (value or "").strip()
+    parts = text.split("-")
+    year, month, day = 2026, 8, 28
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        year, month, day = int(parts[0]), int(parts[1]), int(parts[2])
+    elif len(parts) == 2 and all(p.isdigit() for p in parts):
+        month, day = int(parts[0]), int(parts[1])
+    else:
+        digits = "".join(ch for ch in (parts[-1] if parts else "") if ch.isdigit())
+        if digits:
+            day = int(digits)
+    try:
+        d = _dt_date(year, month, day)
+    except ValueError:
+        d = _dt_date(2026, 8, 28)
+    weekday = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")[d.weekday()]
+    return d.year, d.month, d.day, weekday
+
+
 def _parse_day(date):
-    tail = date.split("-")[-1] if date else "28"
-    digits = "".join(ch for ch in tail if ch.isdigit())
-    return int(digits) if digits else 28
+    return _parse_date_parts(date)[2]
 
 
 def _expression_context(clock, date):
@@ -148,11 +167,14 @@ def _format_time(clock, fmt):
 
 
 def _format_date(date, fmt):
+    year, month, day, weekday = _parse_date_parts(date)
+    if fmt == "yyyy-MM-dd":
+        return f"{year:04d}-{month:02d}-{day:02d}"
     if fmt == "MM-dd":
-        return date if "-" in date else f"08-{date}"
+        return f"{month:02d}-{day:02d}"
     if fmt == "EEE dd":
-        return f"MON {date}"
-    return date
+        return f"{weekday} {day:02d}"
+    return f"{day:02d}"
 
 
 def _metric_text(layer, clock="08:08", date="28"):
@@ -203,7 +225,15 @@ def box(layer, w, h, clock="08:08", date="28"):
     elif ltype == "date":
         size = layer.get("size", 0.07)
         fmt = layer.get("format", "dd")
-        w_mult = 1.37 if fmt == "dd" else (2.9 if fmt == "MM-dd" else 3.5)
+        w_mult = (
+            1.37
+            if fmt == "dd"
+            else 2.9
+            if fmt == "MM-dd"
+            else 5.8
+            if fmt == "yyyy-MM-dd"
+            else 3.5
+        )
         a, b = size * w * w_mult, size * w * 1.12
     else:
         size = layer.get("size", 0.07)

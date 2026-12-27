@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   evalExpression,
   formatExprNumber,
+  formatPreviewDate,
   MIP_PALETTE_16,
   parseExpression,
+  parsePreviewDate,
   projectDesignToPlatform,
   quantizeCanvasForMip,
   validateExpression,
@@ -291,6 +293,65 @@ describe("Cross-platform design projection", () => {
     assert.equal(design.layers[1].id, "clock");
     assert.equal(design.layers[1].locked, true);
     assert.deepEqual(warnings, []);
+  });
+
+  it("preserves yyyy-MM-dd on v2 targets (Garmin and Huawei) and drops custom date on Apple Photos", () => {
+    const fullDateDesign = {
+      schemaVersion: 2,
+      profileVersion: 1,
+      target: "wearos-round-450",
+      theme: "tide",
+      aod: { enabled: true, maxOnPixelRatio: 0.1 },
+      layers: [
+        {
+          id: "full_date",
+          type: "date" as const,
+          anchor: [0.5, 0.56],
+          size: 0.06,
+          color: "#FFFFFF",
+          format: "yyyy-MM-dd" as const,
+          aodVisible: true,
+        },
+      ],
+    };
+    const garmin = projectDesignToPlatform(fullDateDesign, "garmin");
+    assert.equal(garmin.design.layers[0].format, "yyyy-MM-dd");
+
+    const huawei = projectDesignToPlatform(fullDateDesign, "huawei");
+    assert.equal(huawei.design.schemaVersion, 2);
+    assert.equal(huawei.design.layers[0].format, "yyyy-MM-dd");
+
+    const apple = projectDesignToPlatform(fullDateDesign, "apple");
+    assert.equal(apple.design.layers.length, 1);
+    assert.equal(apple.design.layers[0].id, "clock");
+    assert.ok(apple.warnings.some((w) => w.includes("full_date")));
+  });
+});
+
+describe("Preview calendar date parsing and formatting", () => {
+  it("formats full ISO dates accurately including real weekday and leap years", () => {
+    assert.deepEqual(parsePreviewDate("2026-12-27"), {
+      year: 2026,
+      month: 12,
+      day: 27,
+      weekday: "SUN",
+      iso: "2026-12-27",
+    });
+    assert.equal(formatPreviewDate("2026-12-27", "yyyy-MM-dd"), "2026-12-27");
+    assert.equal(formatPreviewDate("2026-12-27", "MM-dd"), "12-27");
+    assert.equal(formatPreviewDate("2026-12-27", "EEE dd"), "SUN 27");
+    assert.equal(formatPreviewDate("2026-12-27", "dd"), "27");
+
+    assert.equal(formatPreviewDate("2024-02-29", "EEE dd"), "THU 29");
+    assert.equal(formatPreviewDate("2024-02-29", "yyyy-MM-dd"), "2024-02-29");
+  });
+
+  it("supports legacy day-only strings and falls back safely on invalid dates", () => {
+    assert.equal(formatPreviewDate("31", "dd"), "31");
+    assert.equal(formatPreviewDate("31", "MM-dd"), "08-31");
+    assert.equal(formatPreviewDate("31", "yyyy-MM-dd"), "2026-08-31");
+    assert.equal(formatPreviewDate("", "yyyy-MM-dd"), "2026-08-28");
+    assert.equal(formatPreviewDate("2026-02-30", "yyyy-MM-dd"), "2026-08-28");
   });
 });
 

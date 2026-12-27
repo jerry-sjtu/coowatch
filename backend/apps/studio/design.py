@@ -571,7 +571,15 @@ def _text_half_extents(layer):
     if ltype == "date":
         size = layer.get("size", 0.07)
         fmt = layer.get("format", "dd")
-        w_mult = 1.37 if fmt == "dd" else (2.9 if fmt == "MM-dd" else 3.5)
+        w_mult = (
+            1.37
+            if fmt == "dd"
+            else 2.9
+            if fmt == "MM-dd"
+            else 5.8
+            if fmt == "yyyy-MM-dd"
+            else 3.5
+        )
         return size * w_mult / 2.0, size * 1.12 / 2.0
     if ltype == "complication":
         size = layer.get("size", 0.18)

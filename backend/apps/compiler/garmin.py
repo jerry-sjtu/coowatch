@@ -361,7 +361,7 @@ def _layer_charset(layer):
         return "0123456789:"
     if ltype == "date":
         fmt = layer.get("format", "dd")
-        if fmt == "MM-dd":
+        if fmt in ("MM-dd", "yyyy-MM-dd"):
             return "0123456789-"
         if fmt == "EEE dd":
             return "0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -1851,7 +1851,14 @@ class CoowatchApp extends Application.AppBase {
         if ltype == "date":
             fid = layer_to_font[layer["id"]]
             fmt = layer.get("format", "dd")
-            if fmt == "MM-dd":
+            if fmt == "yyyy-MM-dd":
+                out.extend(
+                    [
+                        f"var dInfo_{idx} = Gregorian.info(Time.now(), Time.FORMAT_SHORT);",
+                        f'var str_{idx} = Lang.format("$1$-$2$-$3$", [dInfo_{idx}.year.format("%04d"), dInfo_{idx}.month.format("%02d"), dInfo_{idx}.day.format("%02d")]);',
+                    ]
+                )
+            elif fmt == "MM-dd":
                 out.extend(
                     [
                         f"var dInfo_{idx} = Gregorian.info(Time.now(), Time.FORMAT_SHORT);",

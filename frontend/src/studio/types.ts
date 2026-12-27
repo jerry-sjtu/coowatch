@@ -52,7 +52,7 @@ export interface Layer {
   fit?: "cover" | "contain";
   crop?: number[];
   font?: "round" | "square";
-  format?: "HH:mm" | "HH:mm:ss" | "hh:mm" | "dd" | "MM-dd" | "EEE dd";
+  format?: "HH:mm" | "HH:mm:ss" | "hh:mm" | "dd" | "MM-dd" | "EEE dd" | "yyyy-MM-dd";
   color?: string;
   unit?: "hour" | "minute" | "second";
   length?: number;

@@ -302,7 +302,8 @@ main.studio-shell {
   box-shadow: 0 2px 8px rgba(17, 40, 70, 0.05);
 }
 .stage nav button,
-.stage nav select {
+.stage nav select,
+.stage nav input[type="date"] {
   border: 0;
   width: auto;
   padding: 6px 9px;
@@ -442,7 +443,8 @@ main.studio-shell {
 .multi-controls {
   align-items: center;
 }
-.multi-controls select {
+.multi-controls select,
+.multi-controls input[type="date"] {
   width: auto;
 }
 .multi-grid {

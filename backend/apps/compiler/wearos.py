@@ -625,7 +625,12 @@ class WearOsWffEmitter:
     def _populate_date_font(self, font_el, layer):
         fmt = _sanitize_xml_text(layer.get("format", "dd"))
         tpl_el = ET.SubElement(font_el, "Template")
-        if fmt == "MM-dd":
+        if fmt == "yyyy-MM-dd":
+            tpl_el.text = "%s-%s-%s"
+            ET.SubElement(tpl_el, "Parameter", expression="[YEAR]")
+            ET.SubElement(tpl_el, "Parameter", expression="[MONTH_Z]")
+            ET.SubElement(tpl_el, "Parameter", expression="[DAY_Z]")
+        elif fmt == "MM-dd":
             tpl_el.text = "%s-%s"
             ET.SubElement(tpl_el, "Parameter", expression="[MONTH]")
             ET.SubElement(tpl_el, "Parameter", expression="[DAY_OF_MONTH]")

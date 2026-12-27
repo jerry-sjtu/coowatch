@@ -458,6 +458,88 @@ function deepClone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v));
 }
 
+export interface PreviewDateParts {
+  year: number;
+  month: number;
+  day: number;
+  weekday: "SUN" | "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT";
+  iso: string;
+}
+
+const PREVIEW_WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+const DEFAULT_PREVIEW_DATE = { year: 2026, month: 8, day: 28 } as const;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  const maxDays = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
+    month - 1
+  ];
+  return day <= maxDays;
+}
+
+function weekdayIndexForDate(year: number, month: number, day: number): number {
+  const temporal = (
+    globalThis as {
+      Temporal?: {
+        PlainDate?: {
+          from(input: { year: number; month: number; day: number }): { dayOfWeek: number };
+        };
+      };
+    }
+  ).Temporal;
+  if (temporal?.PlainDate) {
+    return temporal.PlainDate.from({ year, month, day }).dayOfWeek % 7;
+  }
+  const offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+  const y = month < 3 ? year - 1 : year;
+  return (
+    (y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400) + offsets[month - 1] + day) %
+    7
+  );
+}
+
+export function parsePreviewDate(value?: string): PreviewDateParts {
+  const text = (value || "").trim();
+  const parts = text.split("-");
+  let year: number = DEFAULT_PREVIEW_DATE.year;
+  let month: number = DEFAULT_PREVIEW_DATE.month;
+  let day: number = DEFAULT_PREVIEW_DATE.day;
+  if (parts.length === 3 && parts.every((p) => /^\d+$/.test(p))) {
+    year = Number(parts[0]);
+    month = Number(parts[1]);
+    day = Number(parts[2]);
+  } else if (parts.length === 2 && parts.every((p) => /^\d+$/.test(p))) {
+    month = Number(parts[0]);
+    day = Number(parts[1]);
+  } else {
+    const tail = parts[parts.length - 1] || "";
+    const digits = tail.replace(/\D+/g, "");
+    if (digits) day = Number(digits);
+  }
+  if (!isValidCalendarDate(year, month, day)) {
+    year = DEFAULT_PREVIEW_DATE.year;
+    month = DEFAULT_PREVIEW_DATE.month;
+    day = DEFAULT_PREVIEW_DATE.day;
+  }
+  const weekday = PREVIEW_WEEKDAYS[weekdayIndexForDate(year, month, day)];
+  const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { year, month, day, weekday, iso };
+}
+
+export function formatPreviewDate(value?: string, fmt?: string): string {
+  const { month, day, weekday, iso } = parsePreviewDate(value);
+  const mm = String(month).padStart(2, "0");
+  const dd = String(day).padStart(2, "0");
+  if (fmt === "yyyy-MM-dd") return iso;
+  if (fmt === "MM-dd") return `${mm}-${dd}`;
+  if (fmt === "EEE dd") return `${weekday} ${dd}`;
+  return dd;
+}
+
 export function detectPlatformFromTarget(target: string): TargetPlatform {
   if (target.startsWith("wearos")) return "wearos";
   if (target.startsWith("garmin")) return "garmin";
@@ -475,7 +557,8 @@ function textHalfExtents(layer: Layer): [number, number] {
   if (ltype === "date") {
     const s = layer.size ?? 0.07;
     const fmt = layer.format || "dd";
-    const wMult = fmt === "dd" ? 1.37 : fmt === "MM-dd" ? 2.9 : 3.5;
+    const wMult =
+      fmt === "dd" ? 1.37 : fmt === "MM-dd" ? 2.9 : fmt === "yyyy-MM-dd" ? 5.8 : 3.5;
     return [(s * wMult) / 2, (s * 1.12) / 2];
   }
   if (ltype === "complication") {

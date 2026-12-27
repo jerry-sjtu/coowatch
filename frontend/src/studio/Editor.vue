@@ -96,7 +96,7 @@ const garminDevices = ref<Record<string, GarminDeviceInfo>>({});
 const selectedGarminPrgDevice = ref("fenix847mm");
 const active = ref("clock"),
   clock = ref("08:08"),
-  day = ref("28"),
+  day = ref("2026-08-28"),
   dim = ref(false),
   mask = ref(true),
   aod = ref(false),
@@ -1059,10 +1059,15 @@ defineExpose({ triggerRefresh });
               <option>23:59</option>
               <option v-if="canAddRichLayers">08:08:35</option>
             </select>
-            <select aria-label="Date preview" v-model="day">
-              <option>28</option>
-              <option>31</option>
-            </select>
+            <input
+              type="date"
+              aria-label="Date preview"
+              :value="day"
+              @input="
+                ($event.target as HTMLInputElement).value &&
+                  (day = ($event.target as HTMLInputElement).value)
+              "
+            />
             <label class="check"
               ><input
                 type="range"
@@ -1206,6 +1211,7 @@ defineExpose({ triggerRefresh });
                       <option value="dd">Day (dd)</option>
                       <option value="MM-dd">Month-Day (MM-dd)</option>
                       <option value="EEE dd">Weekday + Day (EEE dd)</option>
+                      <option value="yyyy-MM-dd">Full Date (yyyy-MM-dd)</option>
                     </template>
                   </select></label
                 >

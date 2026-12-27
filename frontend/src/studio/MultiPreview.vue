@@ -13,7 +13,7 @@ const props = withDefaults(
     dim?: boolean;
     mask?: boolean;
   }>(),
-  { clock: "08:08", day: "28", aod: false, dim: false, mask: true },
+  { clock: "08:08", day: "2026-08-28", aod: false, dim: false, mask: true },
 );
 
 const emit = defineEmits<{
@@ -164,14 +164,15 @@ const appleProjection = computed(() =>
           <option>23:59</option>
           <option>08:08:35</option>
         </select>
-        <select
-          aria-label="Multi-OS preview day"
+        <input
+          type="date"
+          aria-label="Multi-OS preview date"
           :value="day"
-          @change="emit('update:day', ($event.target as HTMLSelectElement).value)"
-        >
-          <option>28</option>
-          <option>31</option>
-        </select>
+          @input="
+            ($event.target as HTMLInputElement).value &&
+              emit('update:day', ($event.target as HTMLInputElement).value)
+          "
+        />
         <button
           :aria-pressed="aod"
           @click="emit('update:aod', !aod)"

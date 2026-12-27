@@ -5,6 +5,8 @@ import { proxy, type Layer, type Design } from "./types";
 import {
   evalExpression,
   formatExprNumber,
+  formatPreviewDate,
+  parsePreviewDate,
   quantizeCanvasForMip,
   SAMPLE_EXPR_CONTEXT,
   SAMPLE_METRICS,
@@ -26,7 +28,7 @@ const props = withDefaults(
     canvasSize?: number;
     freezeAnimation?: boolean;
   }>(),
-  { clock: "08:08", day: "28", mask: true, mipDither: true, freezeAnimation: false },
+  { clock: "08:08", day: "2026-08-28", mask: true, mipDither: true, freezeAnimation: false },
 );
 const emit = defineEmits<{
   select: [string];
@@ -102,11 +104,6 @@ function parseClock(clock: string) {
   const ss = /^\d+$/.test(parts[2] || "") ? Number(parts[2]) : 0;
   return { hh, mm, ss };
 }
-function parseDay(day: string) {
-  const tail = day.split("-").pop() || "28";
-  const digits = tail.replace(/\D+/g, "");
-  return digits ? Number(digits) : 28;
-}
 function exprContext() {
   const { hh, mm, ss } = parseClock(props.clock);
   return {
@@ -114,7 +111,7 @@ function exprContext() {
     hour: hh,
     minute: mm,
     second: ss,
-    day: parseDay(props.day),
+    day: parsePreviewDate(props.day).day,
   };
 }
 function formatTime(clock: string, fmt?: string) {
@@ -123,11 +120,6 @@ function formatTime(clock: string, fmt?: string) {
   if (fmt === "HH:mm:ss") return `${p(hh)}:${p(mm)}:${p(ss)}`;
   if (fmt === "hh:mm") return `${p(hh % 12 || 12)}:${p(mm)}`;
   return `${p(hh)}:${p(mm)}`;
-}
-function formatDate(day: string, fmt?: string) {
-  if (fmt === "MM-dd") return day.includes("-") ? day : "08-" + day;
-  if (fmt === "EEE dd") return "MON " + day;
-  return day;
 }
 function metricText(l: Layer) {
   const entry =
@@ -148,7 +140,7 @@ function layerText(l: Layer) {
     const fmt = props.aod && l.format === "HH:mm:ss" ? "HH:mm" : l.format;
     return formatTime(props.clock, fmt);
   }
-  if (l.type === "date") return formatDate(props.day, l.format);
+  if (l.type === "date") return formatPreviewDate(props.day, l.format);
   if (l.type === "metric") return metricText(l);
   return "";
 }
@@ -185,7 +177,14 @@ function rect(l: Layer) {
     const fmt = props.aod && l.format === "HH:mm:ss" ? "HH:mm" : l.format;
     wMult = fmt === "HH:mm:ss" ? 4.5 : 3.04;
   } else if (l.type === "date") {
-    wMult = l.format === "dd" ? 1.37 : l.format === "MM-dd" ? 2.9 : 3.5;
+    wMult =
+      l.format === "dd"
+        ? 1.37
+        : l.format === "MM-dd"
+          ? 2.9
+          : l.format === "yyyy-MM-dd"
+            ? 5.8
+            : 3.5;
   } else if (l.type === "metric") {
     wMult = Math.max(1.37, metricText(l).length * 0.62);
   }
