@@ -137,16 +137,20 @@ const garminProjection = computed(() => {
 const huaweiProjection = computed(() =>
   projectDesignToPlatform(props.design, "huawei"),
 );
+
+const appleProjection = computed(() =>
+  projectDesignToPlatform(props.design, "apple"),
+);
 </script>
 
 <template>
   <section class="box multi-preview">
     <div class="row">
       <div>
-        <h3>Side-by-Side 3-OS Real-Time Preview</h3>
+        <h3>Side-by-Side 4-OS Real-Time Preview</h3>
         <small>
           Live projection of your current draft across Wear OS, Garmin (AMOLED &amp; MIP
-          buckets), and Huawei.
+          buckets), Huawei, and Apple Watch.
         </small>
       </div>
       <div class="row multi-controls">
@@ -298,6 +302,34 @@ const huaweiProjection = computed(() =>
           </small>
         </div>
         <small v-else-if="!aod" class="multi-ok">All active layers supported on Huawei.</small>
+      </article>
+
+      <article class="panel multi-card">
+        <div class="row">
+          <strong>Apple Watch</strong>
+          <small>396 × 484 · Photos CFF v1</small>
+        </div>
+        <div class="multi-watch">
+          <div class="device" :class="{ unmask: !mask }">
+            <Face
+              :design="appleProjection.design"
+              :clock="clock"
+              :day="day"
+              :aod="false"
+              :dim="dim"
+              :mask="mask"
+            />
+          </div>
+        </div>
+        <small v-if="aod" class="multi-warnings">
+          • Apple Photos CFF v1 preview ignores AOD mode (no AOD config).
+        </small>
+        <div v-if="appleProjection.warnings.length" class="multi-warnings">
+          <small v-for="(w, i) in appleProjection.warnings" :key="'ap-' + i">
+            • {{ w }}
+          </small>
+        </div>
+        <small v-else-if="!aod" class="multi-ok">All active layers supported on Apple Watch.</small>
       </article>
     </div>
   </section>

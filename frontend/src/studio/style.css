@@ -436,9 +436,12 @@ main.studio-shell {
 .work .compare.quad {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.multi-preview {
+  container: multi-preview / inline-size;
+}
 .multi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 }
 .multi-card {
@@ -457,6 +460,19 @@ main.studio-shell {
 .multi-watch .device {
   width: 100%;
   max-width: 240px;
+}
+.multi-watch .device:not(.round) {
+  max-width: 196px;
+}
+@container multi-preview (inline-size < 1040px) {
+  .multi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container multi-preview (inline-size < 640px) {
+  .multi-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .multi-warnings {
   display: grid;
@@ -580,7 +596,6 @@ main.studio-shell {
   .work .stage {
     min-height: 430px;
   }
-  .multi-grid,
   .work .compare.quad {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -668,8 +683,7 @@ main.studio-shell {
     order: -1;
   }
   .work .compare.trio,
-  .work .compare.quad,
-  .multi-grid {
+  .work .compare.quad {
     grid-template-columns: 1fr;
   }
   .work .stage {

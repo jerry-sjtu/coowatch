@@ -251,6 +251,41 @@ describe("Cross-platform design projection", () => {
     assert.equal(design.layers[1].locked, true);
     assert.ok(warnings.length > 0);
   });
+
+  it("projects an Apple Photos CFF v1 design to Apple without false clock drop warnings", () => {
+    const appleDesign = {
+      schemaVersion: 1,
+      profileVersion: 1,
+      target: "apple-photos-pilot",
+      theme: "tide",
+      layers: [
+        {
+          id: "bg",
+          type: "image" as const,
+          anchor: [0.5, 0.5],
+          asset: "11111111-1111-1111-1111-111111111111",
+          fit: "cover" as const,
+          crop: [0, 0, 1, 1],
+          size: 1,
+        },
+        {
+          id: "clock",
+          type: "time" as const,
+          anchor: [0.5, 0.23],
+          format: "HH:mm" as const,
+          size: 0.16,
+          color: "#FFFFFF",
+          locked: true,
+        },
+      ],
+    };
+    const { design, warnings } = projectDesignToPlatform(appleDesign, "apple");
+    assert.equal(design.target, "apple-photos-pilot");
+    assert.equal(design.layers.length, 2);
+    assert.equal(design.layers[1].id, "clock");
+    assert.equal(design.layers[1].locked, true);
+    assert.deepEqual(warnings, []);
+  });
 });
 
 describe("Garmin MIP palette quantization & dithering", () => {

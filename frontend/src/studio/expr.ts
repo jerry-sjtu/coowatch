@@ -906,6 +906,14 @@ export function projectDesignToPlatform(
   const imageLayers: Layer[] = [];
   for (const rawLayer of srcCff.layers || []) {
     if (rawLayer.type !== "image") {
+      if (
+        sourcePlatform === "apple" &&
+        rawLayer.id === APPLE_CLOCK_LAYER.id &&
+        rawLayer.type === "time" &&
+        rawLayer.locked
+      ) {
+        continue;
+      }
       warnings.push(
         `Dropped '${rawLayer.type}' layer '${rawLayer.id}' because Apple Photos only supports image layers beneath the system clock.`,
       );
