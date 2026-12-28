@@ -27,9 +27,11 @@ from apps.studio.models import Task, Variant
 
 from . import keys
 from .garmin import GarminCiqEmitter
+from .garmin_v3 import GarminCiqEmitterV3
 from .models import Build
 from .toolchain import MockCompilerToolchain
 from .wearos import BuildError, WearOsWffEmitter, sanitize_package_name
+from .wearos_v3 import WearOsWffEmitterV3
 
 log = logging.getLogger(__name__)
 
@@ -434,9 +436,12 @@ def _compile_wearos_artifact(build, assets):
         project_dir = tmp_path / "wff"
         project_dir.mkdir(parents=True, exist_ok=True)
         try:
-            diagnostics = WearOsWffEmitter().emit(
-                build, build.revision, assets, project_dir
+            emitter = (
+                WearOsWffEmitterV3()
+                if build.revision.cff.get("schemaVersion") == 3
+                else WearOsWffEmitter()
             )
+            diagnostics = emitter.emit(build, build.revision, assets, project_dir)
             ks_path, alias, ks_pass, key_pass, ks_b64 = _prepare_keystore(
                 build.signing_mode, tmp_path
             )
@@ -811,7 +816,12 @@ def execute_build_task(job):
             try:
                 project_dir = tmp_path / "ciq"
                 project_dir.mkdir(parents=True, exist_ok=True)
-                diagnostics = GarminCiqEmitter().emit(
+                garmin_emitter = (
+                    GarminCiqEmitterV3()
+                    if build.revision.cff.get("schemaVersion") == 3
+                    else GarminCiqEmitter()
+                )
+                diagnostics = garmin_emitter.emit(
                     build, build.revision, assets, project_dir
                 )
                 ks_path, key_b64 = _prepare_garmin_key(build.signing_mode, tmp_path)

@@ -24,14 +24,14 @@ from .services import MAX_SIZE
 class Upload(s.Serializer):
     project = s.UUIDField()
     kind = s.ChoiceField(
-        choices=("apple", "huawei", "wearos", "garmin", "photo", "artwork")
+        choices=("apple", "huawei", "wearos", "garmin", "photo", "artwork", "svg", "font")
     )
     size = s.IntegerField(min_value=1, max_value=MAX_SIZE)
 
 
 def platform_check(kind):
     if (
-        kind not in ("photo", "artwork", "preview")
+        kind not in ("photo", "artwork", "preview", "svg", "font")
         and kind not in settings.PILOT_ENABLED
     ):
         raise PermissionDenied("Pilot for this platform is paused")
@@ -126,7 +126,7 @@ def download(request, id, proxy=False):
     if asset.kind in ("apple", "huawei", "wearos", "garmin") and asset.project.frozen:
         raise Http404
     if proxy:
-        if asset.kind != "artwork":
+        if asset.kind not in ("artwork", "svg", "font"):
             raise Http404
     elif (
         asset.kind in ("apple", "huawei", "wearos", "garmin", "artwork")
@@ -142,7 +142,7 @@ def download(request, id, proxy=False):
     data = storage.read(asset.object_key, MAX_SIZE)
     if hashlib.sha256(data).hexdigest() != asset.digest:
         raise Conflict("File verification failed")
-    if proxy:
+    if proxy and asset.kind == "artwork":
         with Image.open(io.BytesIO(data)) as image:
             edge = max(1, min(768, max(image.size) // 2))
             image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
@@ -189,9 +189,11 @@ def download(request, id, proxy=False):
             "photo": ("image/jpeg", "jpg"),
             "artwork": ("image/png", "png"),
             "preview": ("image/png", "png"),
+            "svg": ("image/svg+xml", "svg"),
+            "font": ("font/ttf", "ttf"),
         }[asset.kind]
     response = HttpResponse(data, content_type=mime)
-    if asset.kind not in ("photo", "artwork", "preview"):
+    if asset.kind not in ("photo", "artwork", "preview", "svg", "font"):
         response["Content-Disposition"] = (
             f'attachment; filename="{asset.public_id}.{ext}"'
         )

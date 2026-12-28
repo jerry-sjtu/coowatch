@@ -40,6 +40,7 @@ import {
 import { validateExpression } from "./expr";
 import { useDraft } from "./drafts";
 import AssetsLibrary from "./AssetsLibrary.vue";
+import ChatStudio from "./ChatStudio.vue";
 import Face from "./Face.vue";
 import MasterSync from "./MasterSync.vue";
 import Materials from "./Materials.vue";
@@ -72,6 +73,7 @@ const {
   problem,
   localIssue,
 } = useDraft(props.user, props.project.id, props.platform);
+const studioMode = ref<"ai" | "classic">("ai");
 const tab = ref<EditorTab>(props.tab ?? "Design"),
   error = ref(""),
   notice = ref(""),
@@ -934,8 +936,26 @@ defineExpose({ triggerRefresh });
           Continue from latest mainline
         </button>
       </div>
-      <section v-show="tab === 'Design'" class="board">
+      <ChatStudio
+        v-if="tab === 'Design' && studioMode === 'ai'"
+        :project="project"
+        :platform="platform"
+        @open-classic="studioMode = 'classic'"
+        @synced="
+          refresh();
+          emit('sync');
+        "
+      />
+      <section v-show="tab === 'Design' && studioMode === 'classic'" class="board">
         <aside class="box">
+          <button
+            type="button"
+            class="primary"
+            style="width: 100%; margin-bottom: 10px"
+            @click="studioMode = 'ai'"
+          >
+            ← 返回 AI-Native 对话工作室
+          </button>
           <h3>Themes</h3>
           <div class="swatches">
             <button

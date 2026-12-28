@@ -95,6 +95,10 @@ def artwork(project):
 
 
 def validate_design(variant, cff):
+    if isinstance(cff, dict) and cff.get("schemaVersion") == 3:
+        from .cff_v3 import validate_v3_design
+
+        return validate_v3_design(variant, cff)
     if (
         not SCHEMA.is_valid(cff)
         or cff["target"] != GEOMETRY[variant.platform]["target"]
@@ -180,6 +184,15 @@ def _requires_cff_v2(cff):
 
 
 def merge(base, head, proposed, choices):
+    if any(c.get("schemaVersion") == 3 for c in (base, head, proposed)):
+        from .cff_v3 import merge_v3, upgrade_v2_to_v3
+
+        return merge_v3(
+            upgrade_v2_to_v3(base),
+            upgrade_v2_to_v3(head),
+            upgrade_v2_to_v3(proposed),
+            choices,
+        )
     conflicts = []
 
     def choose(key, b, h, p):
@@ -258,10 +271,29 @@ def check_usage(variant, cff, assets, user, base, source=None):
 
     from .models import Reference
 
-    original = {l["id"]: l for l in base.cff["layers"]} if base else {}
+    if cff.get("schemaVersion") == 3:
+        for ref_key, asset in assets.items():
+            license = getattr(asset, "license", None)
+            if license and license.expires and license.expires <= now():
+                raise ValidationError(
+                    "Asset license expired; please remove or replace it"
+                )
+            if not license or license.remix:
+                continue
+            if user.pk != asset.author_id:
+                raise ValidationError(
+                    "Asset is not licensed for remixing and cannot be inserted or modified"
+                )
+            if Reference.objects.filter(asset=asset).exclude(
+                revision__variant=variant
+            ).exists():
+                raise ValidationError("Cross-platform reuse requires a remix license")
+        return
+
+    original = {l["id"]: l for l in base.cff["layers"]} if base and "layers" in base.cff else {}
     sourced = (
         {l["id"]: l for l in source.cff["layers"]}
-        if source and source.variant_id == variant.pk
+        if source and source.variant_id == variant.pk and "layers" in source.cff
         else {}
     )
     for layer in cff["layers"]:
@@ -311,8 +343,12 @@ def forbidden_remix(revision):
     )
     if not restricted:
         return False
-    layer_ids = {ref_layer.split("#", 1)[0] for ref_layer, _ in restricted}
     asset_ids = {asset_id for _, asset_id in restricted}
+    if revision.cff.get("schemaVersion") == 3:
+        return Reference.objects.filter(asset_id__in=asset_ids).exclude(
+            revision__variant_id=revision.variant_id
+        ).exists()
+    layer_ids = {ref_layer.split("#", 1)[0] for ref_layer, _ in restricted}
     return (
         any(
             transformed(layer)
@@ -626,6 +662,10 @@ def map_cff_to_platform(source_revision, target_platform):
     if target_platform not in ("wearos", "garmin", "huawei", "apple"):
         raise ValidationError(f"Unsupported target platform: {target_platform}")
     src_cff = copy.deepcopy(source_revision.cff)
+    if src_cff.get("schemaVersion") == 3:
+        from .cff_v3 import map_v3_to_platform
+
+        return map_v3_to_platform(src_cff, target_platform)
     source_platform = source_revision.variant.platform
     geom = GEOMETRY[source_platform]
     src_w, src_h = geom["width"], geom["height"]

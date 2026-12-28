@@ -166,6 +166,9 @@ export interface Workspace {
 }
 type Asset = { id: string; url: string; state: string; reason: string };
 let csrf = "";
+export function getCsrf(): string {
+  return csrf;
+}
 export async function api<T>(
   path: string,
   data?: object,

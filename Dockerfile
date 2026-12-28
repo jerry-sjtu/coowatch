@@ -16,4 +16,4 @@ COPY backend/ ./
 RUN DEBUG=1 DB_ENGINE=sqlite python manage.py collectstatic --noinput && mkdir -p private && chown studio private
 USER studio
 EXPOSE 8000
-CMD ["sh","-c","exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers ${WEB_CONCURRENCY:-2} --timeout 75"]
+CMD ["sh","-c","exec uvicorn config.asgi:application --host 0.0.0.0 --port ${PORT:-8000} --workers ${WEB_CONCURRENCY:-2}"]

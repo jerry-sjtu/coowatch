@@ -81,6 +81,7 @@ api = [
     path("me/statements", finance.statements),
     path("", include("apps.studio.urls")),
     path("", include("apps.compiler.urls")),
+    path("", include("apps.agent.urls")),
     path("mobile/", include("apps.accounts.mobile_urls")),
     path("mobile/", include("apps.catalog.mobile_urls")),
     path("mobile/", include("apps.billing.urls")),

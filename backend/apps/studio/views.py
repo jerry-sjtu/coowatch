@@ -201,6 +201,11 @@ def studio(request, id, platform):
     )
     used_asset_ids = []
     for doc in [draft.cff, *(ov.head.cff for ov in other_variants)]:
+        if doc.get("schemaVersion") == 3:
+            from .cff_v3 import collect_v3_asset_uuids
+
+            used_asset_ids.extend(collect_v3_asset_uuids(doc))
+            continue
         for l in doc.get("layers", []):
             if "asset" in l:
                 used_asset_ids.append(l["asset"])

@@ -1,7 +1,9 @@
 import hashlib
 import io
 import logging
+import re
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from datetime import timedelta
@@ -9,19 +11,91 @@ from datetime import timedelta
 from botocore.exceptions import BotoCoreError, ClientError
 from django.db import transaction
 from django.utils.timezone import now
-from PIL import Image, ImageOps
+from PIL import Image, ImageFont, ImageOps
 
 from . import storage
 from .models import Asset, Verification
 
 MAX_SIZE = 32 * 1024 * 1024
+MAX_FONT_SIZE = 4 * 1024 * 1024
+MAX_SVG_SIZE = 512 * 1024
 MAX_ARCHIVE_FILES = 2048
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 ARCHIVE_CHUNK_SIZE = 64 * 1024
 logger = logging.getLogger(__name__)
 
+_SVG_ALLOWED_TAGS = frozenset(
+    {
+        "svg",
+        "g",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "defs",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "clippath",
+    }
+)
+_SVG_UNSAFE_RE = re.compile(
+    rb"<!(?:DOCTYPE|ENTITY)|<\s*script\b|<\s*foreignObject\b|javascript\s*:|data\s*:|xlink:href\s*=\s*['\"]\s*https?:",
+    re.IGNORECASE,
+)
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+
+def verify_svg(data: bytes) -> bytes:
+    if not data or len(data) > MAX_SVG_SIZE:
+        raise ValueError("invalid_svg")
+    if _SVG_UNSAFE_RE.search(data):
+        raise ValueError("unsafe_svg")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ValueError("invalid_svg") from exc
+    if _strip_ns(root.tag) != "svg":
+        raise ValueError("invalid_svg")
+    for elem in root.iter():
+        tag = _strip_ns(elem.tag)
+        if tag not in _SVG_ALLOWED_TAGS:
+            raise ValueError("unsafe_svg")
+        for attr, val in list(elem.attrib.items()):
+            lname = _strip_ns(attr)
+            if lname.startswith("on"):
+                raise ValueError("unsafe_svg")
+            if lname in ("href", "src") and not str(val).strip().startswith("#"):
+                raise ValueError("unsafe_svg")
+            if "javascript:" in str(val).lower():
+                raise ValueError("unsafe_svg")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=False)
+
+
+def verify_font(data: bytes) -> bytes:
+    if not data or len(data) > MAX_FONT_SIZE:
+        raise ValueError("invalid_font")
+    magic = data[:4]
+    if magic not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf"):
+        raise ValueError("invalid_font")
+    try:
+        ImageFont.truetype(io.BytesIO(data), size=24)
+    except OSError as exc:
+        raise ValueError("invalid_font") from exc
+    return data
+
 
 def verify(kind, data):
+    if kind == "svg":
+        return verify_svg(data)
+    if kind == "font":
+        return verify_font(data)
     if kind in ("photo", "artwork", "preview"):
         try:
             with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as image:

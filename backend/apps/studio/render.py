@@ -521,6 +521,10 @@ def _in_safe_area_radial(cx, cy, reach, w, h, g):
 def render(revision, clock="08:08", date="28", inspect=False, aod=False):
     v = revision.variant
     cff = revision.cff
+    if isinstance(cff, dict) and cff.get("schemaVersion") == 3:
+        from .render_v3 import render_v3_revision
+
+        return render_v3_revision(revision, clock=clock, date=date, inspect=inspect, aod=aod)
     g = GEOMETRY[v.platform]
     w, h = g["width"], g["height"]
     canvas = (

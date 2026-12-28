@@ -1,0 +1,598 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Coowatch Face Format v3 (AI-Native Scene Graph)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "profileVersion", "target", "aod", "nodes"],
+  "properties": {
+    "schemaVersion": { "const": 3 },
+    "profileVersion": { "const": 1 },
+    "target": {
+      "enum": [
+        "wearos-round-450",
+        "garmin-round-454",
+        "huawei-round-pilot",
+        "apple-photos-pilot"
+      ]
+    },
+    "name": { "type": "string", "maxLength": 100 },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "integer", "minimum": 120, "maximum": 1024 },
+        "height": { "type": "integer", "minimum": 120, "maximum": 1024 },
+        "shape": { "enum": ["round", "rect"] }
+      }
+    },
+    "palettes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "presets"],
+      "properties": {
+        "default": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$" },
+        "presets": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 12,
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 16,
+            "additionalProperties": { "$ref": "#/definitions/hexColor" }
+          }
+        }
+      }
+    },
+    "fonts": {
+      "type": "object",
+      "maxProperties": 12,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": { "enum": ["catalog", "asset"] },
+          "family": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "weight": { "type": "integer", "minimum": 100, "maximum": 900 },
+          "asset": { "$ref": "#/definitions/uuid" },
+          "license": { "type": "string", "maxLength": 64 }
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["solid", "linearGradient", "pattern", "image", "theme"] },
+        "baseColor": { "$ref": "#/definitions/colorRef" },
+        "colors": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": { "$ref": "#/definitions/colorRef" }
+        },
+        "angle": { "type": "number", "minimum": -360, "maximum": 360 },
+        "pattern": { "enum": ["scanlines", "grid", "dots"] },
+        "patternColor": { "$ref": "#/definitions/colorRef" },
+        "lineSpacing": { "type": "number", "minimum": 2, "maximum": 40 },
+        "lineThickness": { "type": "number", "minimum": 1, "maximum": 20 },
+        "asset": { "$ref": "#/definitions/uuid" },
+        "theme": { "enum": ["tide", "dusk", "jade", "ember", "ink"] }
+      }
+    },
+    "theme": { "enum": ["tide", "dusk", "jade", "ember", "ink"] },
+    "aod": { "$ref": "#/definitions/aodConfig" },
+    "nodes": {
+      "type": "array",
+      "maxItems": 128,
+      "items": { "$ref": "#/definitions/node" }
+    },
+    "platformOverrides": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wearos": { "type": "object" },
+        "garmin": { "type": "object" },
+        "huawei": { "type": "object" },
+        "apple": { "type": "object" }
+      }
+    },
+    "metadata": {
+      "type": "object"
+    }
+  },
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$"
+    },
+    "colorRef": {
+      "type": "string",
+      "pattern": "^(#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?|\\$[a-zA-Z][a-zA-Z0-9_]{0,31})$"
+    },
+    "crop": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "expr": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "align": { "enum": ["left", "center", "right"] },
+    "valign": { "enum": ["top", "middle", "bottom"] },
+    "aodStyle": { "enum": ["keep", "dim", "outline", "hide"] },
+    "aodNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "visible": { "type": "boolean" },
+        "style": { "$ref": "#/definitions/aodStyle" },
+        "color": { "$ref": "#/definitions/colorRef" }
+      }
+    },
+    "aodConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "maxOnPixelRatio": { "type": "number", "minimum": 0.01, "maximum": 0.25 },
+        "dimColor": { "$ref": "#/definitions/colorRef" },
+        "pixelShift": { "type": "boolean" }
+      }
+    },
+    "tapAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "target"],
+      "properties": {
+        "kind": { "enum": ["launch", "toggle_palette", "custom"] },
+        "target": {
+          "enum": [
+            "settings",
+            "weather",
+            "alarm",
+            "calendar",
+            "heart_rate",
+            "steps",
+            "battery",
+            "messages",
+            "palette_next"
+          ]
+        }
+      }
+    },
+    "outlineStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "$ref": "#/definitions/colorRef" },
+        "width": { "type": "number", "minimum": 0, "maximum": 10 }
+      }
+    },
+    "glowStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "$ref": "#/definitions/colorRef" },
+        "radius": { "type": "number", "minimum": 0, "maximum": 24 }
+      }
+    },
+    "metricBinding": {
+      "enum": [
+        "battery_pct",
+        "steps",
+        "heart_rate",
+        "calories",
+        "weather_temp",
+        "weather_condition",
+        "sunrise",
+        "sunset",
+        "body_battery",
+        "notification_count",
+        "bluetooth_connected",
+        "alarm_count",
+        "dnd",
+        "is_charging"
+      ]
+    },
+    "fallbackBinding": {
+      "enum": ["battery_pct", "steps", "heart_rate", "calories", "none"]
+    },
+    "node": {
+      "oneOf": [
+        { "$ref": "#/definitions/nodeGroup" },
+        { "$ref": "#/definitions/nodeVector" },
+        { "$ref": "#/definitions/nodeText" },
+        { "$ref": "#/definitions/nodeTime" },
+        { "$ref": "#/definitions/nodeDate" },
+        { "$ref": "#/definitions/nodeMetric" },
+        { "$ref": "#/definitions/nodeProgress" },
+        { "$ref": "#/definitions/nodeHand" },
+        { "$ref": "#/definitions/nodeImage" },
+        { "$ref": "#/definitions/nodeSprite" },
+        { "$ref": "#/definitions/nodeSwitch" },
+        { "$ref": "#/definitions/nodeComplication" }
+      ]
+    },
+    "nodeGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "children"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "group" },
+        "name": { "type": "string", "maxLength": 64 },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0, "maximum": 2 },
+        "h": { "type": "number", "minimum": 0, "maximum": 2 },
+        "rotation": { "type": "number", "minimum": -360, "maximum": 360 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" },
+        "children": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/definitions/node" }
+        }
+      }
+    },
+    "nodeVector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "vector" },
+        "name": { "type": "string", "maxLength": 64 },
+        "shape": {
+          "enum": ["line", "rect", "roundRect", "circle", "ellipse", "polyline", "polygon", "path", "svg"]
+        },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0, "maximum": 2 },
+        "h": { "type": "number", "minimum": 0, "maximum": 2 },
+        "x1": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y1": { "type": "number", "minimum": -1, "maximum": 2 },
+        "x2": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y2": { "type": "number", "minimum": -1, "maximum": 2 },
+        "r": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rx": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number", "minimum": -1, "maximum": 2 }
+          }
+        },
+        "d": { "type": "string", "maxLength": 4096 },
+        "viewBox": { "type": "string", "maxLength": 64 },
+        "svgAsset": { "$ref": "#/definitions/uuid" },
+        "svgInline": { "type": "string", "maxLength": 8192 },
+        "fill": { "$ref": "#/definitions/colorRef" },
+        "stroke": { "$ref": "#/definitions/colorRef" },
+        "strokeWidth": { "type": "number", "minimum": 0, "maximum": 0.1 },
+        "strokeCap": { "enum": ["butt", "round", "square"] },
+        "rotation": { "type": "number", "minimum": -360, "maximum": 360 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "text", "x", "y", "size", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "text" },
+        "name": { "type": "string", "maxLength": 64 },
+        "text": { "type": "string", "maxLength": 120 },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0, "maximum": 2 },
+        "font": { "type": "string", "maxLength": 48 },
+        "size": { "type": "number", "minimum": 0.015, "maximum": 0.45 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "align": { "$ref": "#/definitions/align" },
+        "valign": { "$ref": "#/definitions/valign" },
+        "uppercase": { "type": "boolean" },
+        "letterSpacing": { "type": "number", "minimum": -0.1, "maximum": 0.3 },
+        "weight": { "type": "integer", "minimum": 100, "maximum": 900 },
+        "outline": { "$ref": "#/definitions/outlineStyle" },
+        "glow": { "$ref": "#/definitions/glowStyle" },
+        "rotation": { "type": "number", "minimum": -360, "maximum": 360 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeTime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "format", "x", "y", "size", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "time" },
+        "name": { "type": "string", "maxLength": 64 },
+        "format": { "enum": ["HH:mm", "HH:mm:ss", "hh:mm", "HH", "mm", "ss", ":ss", "a"] },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "font": { "type": "string", "maxLength": 48 },
+        "size": { "type": "number", "minimum": 0.02, "maximum": 0.45 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "align": { "$ref": "#/definitions/align" },
+        "valign": { "$ref": "#/definitions/valign" },
+        "letterSpacing": { "type": "number", "minimum": -0.1, "maximum": 0.3 },
+        "weight": { "type": "integer", "minimum": 100, "maximum": 900 },
+        "outline": { "$ref": "#/definitions/outlineStyle" },
+        "glow": { "$ref": "#/definitions/glowStyle" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeDate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "format", "x", "y", "size", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "date" },
+        "name": { "type": "string", "maxLength": 64 },
+        "format": {
+          "enum": ["dd", "MM-dd", "EEE dd", "yyyy-MM-dd", "MMM d", "MMM dd", "EEE, MMM d", "EEE"]
+        },
+        "uppercase": { "type": "boolean" },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "font": { "type": "string", "maxLength": 48 },
+        "size": { "type": "number", "minimum": 0.02, "maximum": 0.45 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "align": { "$ref": "#/definitions/align" },
+        "valign": { "$ref": "#/definitions/valign" },
+        "letterSpacing": { "type": "number", "minimum": -0.1, "maximum": 0.3 },
+        "weight": { "type": "integer", "minimum": 100, "maximum": 900 },
+        "outline": { "$ref": "#/definitions/outlineStyle" },
+        "glow": { "$ref": "#/definitions/glowStyle" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeMetric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "binding", "x", "y", "size", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "metric" },
+        "name": { "type": "string", "maxLength": 64 },
+        "binding": { "$ref": "#/definitions/metricBinding" },
+        "template": { "type": "string", "maxLength": 48 },
+        "expression": { "$ref": "#/definitions/expr" },
+        "fallback": { "$ref": "#/definitions/fallbackBinding" },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "font": { "type": "string", "maxLength": 48 },
+        "size": { "type": "number", "minimum": 0.02, "maximum": 0.45 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "align": { "$ref": "#/definitions/align" },
+        "valign": { "$ref": "#/definitions/valign" },
+        "uppercase": { "type": "boolean" },
+        "letterSpacing": { "type": "number", "minimum": -0.1, "maximum": 0.3 },
+        "weight": { "type": "integer", "minimum": 100, "maximum": 900 },
+        "outline": { "$ref": "#/definitions/outlineStyle" },
+        "glow": { "$ref": "#/definitions/glowStyle" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "style", "binding", "x", "y", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "progress" },
+        "name": { "type": "string", "maxLength": 64 },
+        "style": { "enum": ["arc", "bar", "segments"] },
+        "binding": { "$ref": "#/definitions/metricBinding" },
+        "expression": { "$ref": "#/definitions/expr" },
+        "fallback": { "$ref": "#/definitions/fallbackBinding" },
+        "goal": { "type": "number", "minimum": 1 },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0.01, "maximum": 1.0 },
+        "h": { "type": "number", "minimum": 0.005, "maximum": 1.0 },
+        "radius": { "type": "number", "minimum": 0.03, "maximum": 0.5 },
+        "stroke": { "type": "number", "minimum": 0.004, "maximum": 0.1 },
+        "startAngle": { "type": "number", "minimum": -360, "maximum": 360 },
+        "sweepAngle": { "type": "number", "minimum": -360, "maximum": 360 },
+        "segments": { "type": "integer", "minimum": 2, "maximum": 24 },
+        "gap": { "type": "number", "minimum": 0, "maximum": 0.05 },
+        "cornerRadius": { "type": "number", "minimum": 0, "maximum": 0.1 },
+        "frameStroke": { "type": "boolean" },
+        "batteryCap": { "type": "boolean" },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "trackColor": { "$ref": "#/definitions/colorRef" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeHand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "unit", "x", "y", "length", "width", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "hand" },
+        "name": { "type": "string", "maxLength": 64 },
+        "unit": { "enum": ["hour", "minute", "second"] },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "length": { "type": "number", "minimum": 0.04, "maximum": 0.5 },
+        "width": { "type": "number", "minimum": 0.004, "maximum": 0.1 },
+        "pivotRadius": { "type": "number", "minimum": 0, "maximum": 0.08 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" }
+      }
+    },
+    "nodeImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "asset", "x", "y", "w", "h"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "image" },
+        "name": { "type": "string", "maxLength": 64 },
+        "asset": { "$ref": "#/definitions/uuid" },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0.01, "maximum": 2 },
+        "h": { "type": "number", "minimum": 0.01, "maximum": 2 },
+        "fit": { "enum": ["cover", "contain", "fill"] },
+        "crop": { "$ref": "#/definitions/crop" },
+        "tint": { "$ref": "#/definitions/colorRef" },
+        "rotation": { "type": "number", "minimum": -360, "maximum": 360 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeSprite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "fps", "x", "y", "w", "h"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "sprite" },
+        "name": { "type": "string", "maxLength": 64 },
+        "asset": { "$ref": "#/definitions/uuid" },
+        "frames": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 24,
+          "items": { "$ref": "#/definitions/uuid" }
+        },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 24 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 24 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 24 },
+        "loop": { "type": "boolean" },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0.02, "maximum": 1.5 },
+        "h": { "type": "number", "minimum": 0.02, "maximum": 1.5 },
+        "fit": { "enum": ["cover", "contain"] },
+        "tint": { "$ref": "#/definitions/colorRef" },
+        "rotation": { "type": "number", "minimum": -360, "maximum": 360 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "opacityExpr": { "$ref": "#/definitions/expr" },
+        "stateBinding": { "$ref": "#/definitions/metricBinding" },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeSwitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "binding", "cases"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "switch" },
+        "name": { "type": "string", "maxLength": 64 },
+        "binding": { "$ref": "#/definitions/metricBinding" },
+        "expression": { "$ref": "#/definitions/expr" },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0, "maximum": 2 },
+        "h": { "type": "number", "minimum": 0, "maximum": 2 },
+        "cases": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": { "$ref": "#/definitions/node" }
+        },
+        "default": { "$ref": "#/definitions/node" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "when": { "$ref": "#/definitions/expr" },
+        "aod": { "$ref": "#/definitions/aodNode" },
+        "tapAction": { "$ref": "#/definitions/tapAction" }
+      }
+    },
+    "nodeComplication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "slotType", "supportedTypes", "x", "y", "w", "h", "color"],
+      "properties": {
+        "id": { "$ref": "#/definitions/id" },
+        "type": { "const": "complication" },
+        "name": { "type": "string", "maxLength": 64 },
+        "slotId": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "slotType": {
+          "enum": ["SHORT_TEXT", "LONG_TEXT", "RANGED_VALUE", "SMALL_IMAGE", "MONOCHROMATIC_IMAGE"]
+        },
+        "supportedTypes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "enum": ["SHORT_TEXT", "LONG_TEXT", "RANGED_VALUE", "SMALL_IMAGE", "MONOCHROMATIC_IMAGE", "EMPTY"]
+          }
+        },
+        "defaultProvider": {
+          "enum": ["BATTERY", "STEP_COUNT", "HEART_RATE", "DATE", "NEXT_EVENT", "WEATHER", "EMPTY"]
+        },
+        "x": { "type": "number", "minimum": -1, "maximum": 2 },
+        "y": { "type": "number", "minimum": -1, "maximum": 2 },
+        "w": { "type": "number", "minimum": 0.04, "maximum": 0.8 },
+        "h": { "type": "number", "minimum": 0.04, "maximum": 0.8 },
+        "color": { "$ref": "#/definitions/colorRef" },
+        "backgroundColor": { "$ref": "#/definitions/colorRef" },
+        "label": { "type": "string", "maxLength": 24 },
+        "font": { "type": "string", "maxLength": 48 },
+        "aod": { "$ref": "#/definitions/aodNode" }
+      }
+    }
+  }
+}

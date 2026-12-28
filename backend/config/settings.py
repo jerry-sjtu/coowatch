@@ -43,6 +43,7 @@ INSTALLED_APPS = [
     "apps.compiler",
     "apps.billing",
     "apps.ai_push",
+    "apps.agent",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -58,6 +59,7 @@ MIDDLEWARE = [
 ]
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
 DIST = BASE_DIR.parent / "frontend/dist"
 TEMPLATES = [
     {
@@ -204,6 +206,9 @@ class SecretRedactionFilter(logging.Filter):
     _SECRET_SETTINGS = (
         *_SIGNING_SECRET_SETTINGS,
         "IMAGE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
         "PUSH_DELIVERY_API_KEY",
         "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64",
         "GOOGLE_PLAY_RTDN_TOKEN",
